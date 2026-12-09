@@ -53,6 +53,11 @@ and R, the right stick as the C buttons, the D-pad as the D-pad, Start to
 pause. Settings (`bc.ini`), saves (`saves` folder) and the log are in the
 same folder as the ROM.
 
+This test build doesn't yet handle being switched away from: avoid the
+Home button and app switching while it runs. To quit, or if it stops
+responding after you switched away, close it from the recent-apps list and
+start it again.
+
 ## 4. What to send back
 
 After a test (whether it worked or not), copy these files from the game's

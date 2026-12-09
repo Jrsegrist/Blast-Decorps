@@ -43,10 +43,15 @@ from API 36; RT64 only decompresses).
 | `lib/arm64-v8a/libSDL2.so` | SDL2 |
 | `lib/arm64-v8a/libmain.so` | the loader (`loader/bc_loader.c`): SDLActivity's `SDL_main` |
 | `lib/arm64-v8a/libbcgame.so` | the game: pinned game objects, the host layers, `src/live`, RT64 (static) |
+| `assets/LICENSE.txt`, `assets/THIRD_PARTY_LICENSES.txt` | the project's licence and the third-party components' (`tools/licences.py`) |
 
 The libraries are extracted at install (`extractNativeLibs`) and stored
 uncompressed, 16 KB-aligned (`zipalign -P 16`); every PT_LOAD is 16 KB-aligned
-(`-z max-page-size=16384`), for devices with 16 KB pages.
+(`-z max-page-size=16384`), for devices with 16 KB pages.  They go in without
+debug information; the full `libbcgame.so` is copied next to the APK
+(`BlastDecorps-<hash>-libbcgame.so`): a crash report's `libbcgame.so+0x...`
+addresses (the library is always at 0x80800000) are named with it
+(`llvm-symbolizer --obj=... 0x80800000+offset`).
 
 ## The game's memory: N64 memory at 0x80000000, the library just above it
 

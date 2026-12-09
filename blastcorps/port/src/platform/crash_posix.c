@@ -54,8 +54,11 @@ static void name_of(uintptr_t a, char *buf, unsigned size) {
     if (dladdr((void *) a, &di) && di.dli_fname != NULL) {
         const char *f = strrchr(di.dli_fname, '/');
         f = f ? f + 1 : di.dli_fname;
+        /* (module + offset always: libbcgame.so exports one symbol, so dladdr's nearest name says little;
+         * the offset is named with the full library, android/README.md) */
         if (di.dli_sname != NULL)
-            snprintf(buf, size, "%s!%s+0x%lx", f, di.dli_sname, (unsigned long) (a - (uintptr_t) di.dli_saddr));
+            snprintf(buf, size, "%s+0x%lx (%s+0x%lx)", f, (unsigned long) (a - (uintptr_t) di.dli_fbase), di.dli_sname,
+                     (unsigned long) (a - (uintptr_t) di.dli_saddr));
         else
             snprintf(buf, size, "%s+0x%lx", f, (unsigned long) (a - (uintptr_t) di.dli_fbase));
     } else {

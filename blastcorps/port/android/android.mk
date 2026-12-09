@@ -267,7 +267,8 @@ $(APKD)/classes.dex: $(JAVA_SRCS) $(SDL2_SRC)/.ok
 	PATH=$(JAVA_HOME)/bin:$$PATH $(BT)/d8 --release --min-api $(API) --lib $(ANDROID_JAR) --output $(APKD)/dex \
 		$$(find $(APKD)/classes -name '*.class')
 	cp $(APKD)/dex/classes.dex $@
-apk: native $(APKD)/classes.dex $(KEYSTORE) android/app/AndroidManifest.xml android/tools/apkzip.py
+apk: native $(APKD)/classes.dex $(KEYSTORE) android/app/AndroidManifest.xml android/tools/apkzip.py \
+		android/tools/licences.py
 	@mkdir -p $(APKD)
 	$(BT)/aapt2 link -o $(APKD)/base.apk --manifest android/app/AndroidManifest.xml -I $(ANDROID_JAR) \
 		--min-sdk-version $(API) --target-sdk-version 36 --version-code 1 --version-name $(GIT_HASH)
@@ -277,8 +278,13 @@ apk: native $(APKD)/classes.dex $(KEYSTORE) android/app/AndroidManifest.xml andr
 	$(STRIP) --strip-debug -o $(APKD)/lib/libbcgame.so $(NATIVE)/libbcgame.so
 	$(STRIP) --strip-debug -o $(APKD)/lib/libmain.so $(NATIVE)/libmain.so
 	$(STRIP) --strip-debug -o $(APKD)/lib/libSDL2.so $(NATIVE)/sdl2/libSDL2.so
+	@# the licences: the project's (LICENSE.txt) and the third-party components' (android/tools/licences.py)
+	@mkdir -p $(APKD)/assets
+	$(PYTHON) android/tools/licences.py $(APKD)/assets/THIRD_PARTY_LICENSES.txt $(RT64_SRC) $(SDL2_SRC) $(SDL2_VER)
+	cp $(ROOT)/../LICENSE $(APKD)/assets/LICENSE.txt
 	$(PYTHON) android/tools/apkzip.py $(APKD)/base.apk $(APKD)/unaligned.apk $(APKD)/classes.dex \
-		lib/arm64-v8a=$(APKD)/lib/libbcgame.so lib/arm64-v8a=$(APKD)/lib/libmain.so lib/arm64-v8a=$(APKD)/lib/libSDL2.so
+		lib/arm64-v8a=$(APKD)/lib/libbcgame.so lib/arm64-v8a=$(APKD)/lib/libmain.so lib/arm64-v8a=$(APKD)/lib/libSDL2.so \
+		assets=$(APKD)/assets/LICENSE.txt assets=$(APKD)/assets/THIRD_PARTY_LICENSES.txt
 	$(BT)/zipalign -f -P 16 4 $(APKD)/unaligned.apk $(APKD)/aligned.apk
 	PATH=$(JAVA_HOME)/bin:$$PATH $(BT)/apksigner sign --ks $(KEYSTORE) --ks-pass pass:android --key-pass pass:android \
 		--out $(APKD)/$(APK_NAME) $(APKD)/aligned.apk

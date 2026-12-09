@@ -131,13 +131,11 @@ int rdram_map(void) {
          * and is given none), so these builds allow it; a heap address that did
          * reach N64 memory would be cut to 4 bytes and fault at once */
         if ((uintptr_t) heap >= top) {
-            fprintf(stderr, "rdram: %s: heap above 4 GB (%p)\n",
 #ifdef BC_ASAN
-                    "AddressSanitizer build",
+            fprintf(stderr, "rdram: AddressSanitizer build: heap above 4 GB (%p)\n", heap);
 #else
-                    "POSIX build",
+            fprintf(stderr, "rdram: POSIX build: heap above 4 GB (%p)\n", heap);
 #endif
-                    heap);
             free(heap);
             heap = NULL;
         }

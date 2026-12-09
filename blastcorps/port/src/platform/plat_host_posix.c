@@ -80,10 +80,28 @@ static unsigned char g_stacks[FIBER_STACKS][FIBER_STACK] __attribute__((aligned(
 static unsigned char g_stack_used[FIBER_STACKS];
 static Fiber g_main;
 static Fiber *g_cur;
+/* a fiber deleted while it ran (a thread that destroys itself, as the front end's pak thread does
+ * before it is created again): its stack is released once another fiber runs; the Fiber itself stays
+ * until it is deleted again (os_thread.c deletes a re-created thread's old fiber), as the Windows
+ * build's DeleteFiber, which refuses the running fiber, leaves it */
+static Fiber *g_zombie;
+
+static void release_stack(Fiber *f) {
+    if (f->stack >= 0) g_stack_used[f->stack] = 0;
+    f->stack = -1;
+}
+
+static void reap(void) {
+    Fiber *z = g_zombie;
+    if (z == NULL || z == g_cur) return;
+    g_zombie = NULL;
+    release_stack(z);
+}
 
 static void fiber_entry(void *p) {
     Fiber *f = (Fiber *) p;
     int local;
+    reap();
     if ((uintptr_t) &local >> 32) host_fatal("a fiber stack is above 4 GB (%p)", (void *) &local);
     host_set_fpu_mode();
     f->fn(f->arg);
@@ -118,12 +136,19 @@ void host_fiber_switch(HostFiber p) {
     if (f == from) return;
     g_cur = f;
     host_ctx_switch(&from->ctx, &f->ctx);
+    reap();   /* (back on FROM: a fiber that deleted itself has stopped running) */
 }
 
 void host_fiber_delete(HostFiber p) {
     Fiber *f = (Fiber *) p;
-    if (f == NULL || f == g_cur || f == &g_main) return;
-    if (f->stack >= 0) g_stack_used[f->stack] = 0;
+    if (f == NULL || f == &g_main) return;
+    if (f == g_cur) {
+        reap();
+        g_zombie = f;
+        return;
+    }
+    if (f == g_zombie) g_zombie = NULL;
+    release_stack(f);
     free(f);
 }
 

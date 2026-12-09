@@ -187,6 +187,7 @@ int SDL_main(int argc, char **argv) {
                         di.dli_fbase, (unsigned) BC_IMAGE_BASE);
     }
     fprintf(stderr, "loader: libbcgame.so loaded at 0x%x\n", (unsigned) BC_IMAGE_BASE);
+    log_low_maps();   /* (what else this device keeps below 4 GB: for choosing addresses later) */
     /* N64 memory's range back to the game (rdram_map maps it, MAP_FIXED_NOREPLACE) */
     munmap((void *) (uintptr_t) RDRAM_BASE, RDRAM_SIZE);
     return entry(dir);

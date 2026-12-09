@@ -1,7 +1,7 @@
 /* bc.exe's screenshots (live_rt64.h): the picture the VI shows, from RDRAM (--shot, --shot-every), the
  * window's picture as presented (--wshot, --menu-shot, the level viewer's shots), and --wseq's sequence of
  * every picture the window shows. */
-#include <windows.h>
+#include "live_os.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -70,6 +70,9 @@ void saveWindow(const char *name) {
 void saveWindowTo(const std::string &file) {
     const char *path = file.c_str();
     if (g_app == nullptr || host_gui_window == nullptr) return;
+#ifndef _WIN32
+    (void) path;   /* (the window's picture: Windows only; host_gui_window stays null elsewhere) */
+#else
     g_app->presentQueue->waitForPresentId(g_app->state->presentId);
     Sleep(120);
     HWND hw = HWND(host_gui_window);
@@ -102,6 +105,7 @@ void saveWindowTo(const std::string &file) {
     ReleaseDC(hw, wdc);
     if (ok && writePng(path, unsigned(w), unsigned(h), rgb)) host_log("live: saved %s (%dx%d window)\n", path, w, h);
     else host_log("live: window picture %s failed\n", path);
+#endif
 }
 
 /* --wseq F:MS (testing the frame rate option): from game frame F, a thread
@@ -112,6 +116,10 @@ void saveWindowTo(const std::string &file) {
 WinSeq g_wseq;
 
 bool grabWindow(std::vector<uint8_t> &rgb, int &w, int &h) {
+#ifndef _WIN32
+    (void) rgb, w = h = 0;
+    return false;
+#else
     HWND hw = HWND(host_gui_window);
     RECT rc;
     GetClientRect(hw, &rc);
@@ -146,6 +154,7 @@ bool grabWindow(std::vector<uint8_t> &rgb, int &w, int &h) {
     DeleteDC(mdc);
     ReleaseDC(nullptr, wdc);
     return ok != 0;
+#endif
 }
 
 void winSeqThread(unsigned frame, unsigned ms) {

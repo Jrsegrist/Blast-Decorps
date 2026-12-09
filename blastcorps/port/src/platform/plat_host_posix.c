@@ -25,6 +25,10 @@
 #error "plat_host_posix.c: fibers are written for aarch64 (fiber_a64.S)"
 #endif
 
+/* the symbol of the library the N64 data symbols are written relative to (gensyms.py linkelf,
+ * android/android.mk): a shared library's PC-relative references can't reach absolute symbols */
+const unsigned char bc_n64_anchor[16];
+
 int host_verbose;
 int host_gui;
 void *host_gui_window;

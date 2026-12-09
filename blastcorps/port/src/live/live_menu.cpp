@@ -6,8 +6,10 @@
  * thread draws it over the game's picture from the render hook
  * (menuDraw).  Nothing of this exists until the menu is first opened, and
  * nothing is drawn while it is closed. */
-#include <windows.h>
+#include "live_os.h"
+#ifdef _WIN32
 #include <shellapi.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -82,6 +84,7 @@ bool ensureInspector() {
     ImFontConfig fc;
     fc.OversampleH = 2;
     bool font = false;
+#ifdef _WIN32
     wchar_t windir[MAX_PATH];
     if (GetWindowsDirectoryW(windir, MAX_PATH) != 0) {
         char path[MAX_PATH * 3];
@@ -90,6 +93,7 @@ bool ensureInspector() {
         if (GetFileAttributesA(ttf.c_str()) != INVALID_FILE_ATTRIBUTES)
             font = io.Fonts->AddFontFromFileTTF(ttf.c_str(), g_fontPx, &fc) != nullptr;
     }
+#endif
     if (!font) {
         fc.SizePixels = g_fontPx;
         io.Fonts->AddFontDefault(&fc);
@@ -332,7 +336,9 @@ void scanPacks(const Config &c) {
 void openFolder(const std::string &path) {
     std::error_code ec;
     std::filesystem::create_directories(std::filesystem::path(wide(path)), ec);
+#ifdef _WIN32
     ShellExecuteW(nullptr, L"open", wide(path).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+#endif
 }
 
 void texturesTab(Config &c) {

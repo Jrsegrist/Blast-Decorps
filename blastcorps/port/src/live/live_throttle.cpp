@@ -8,7 +8,7 @@
  *    level's play had encoded reads; never in the attract demos (recorded on an N64).
  * With analog_throttle off nothing is encoded and the hook changes nothing: the game gets its pad as
  * before. */
-#include <windows.h>
+#include "live_os.h"
 
 #include <cstdint>
 #include <cstdio>

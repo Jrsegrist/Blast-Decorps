@@ -1,5 +1,7 @@
 /* Edited level files in the port (see port_mods.h). */
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -205,10 +207,12 @@ int port_level_check_objects(const uint8_t *file, size_t size, char *err, size_t
 
 /* ---- mods ---- */
 static FILE *open_utf8(const char *path, const char *mode) {
+#ifdef _WIN32
     wchar_t wp[4096], wm[8];
     if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wp, 4096) > 0 &&
         MultiByteToWideChar(CP_UTF8, 0, mode, -1, wm, 8) > 0)
         return _wfopen(wp, wm);
+#endif
     return fopen(path, mode);
 }
 

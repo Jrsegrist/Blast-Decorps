@@ -1,9 +1,11 @@
 /* bc.exe's start (live_rt64.h): the command line (extraArg: the options live_rt64.cpp's header comment
  * lists; host_main takes bc_headless's), bc.ini and --set, the log (bc.log), the ROM (argument, bc.ini or a
  * file dialog, then the check), the crash handlers, and main. */
-#include <windows.h>
+#include "live_os.h"
+#ifdef _WIN32
 #include <shellapi.h>
 #include <io.h>
+#endif
 
 #include <algorithm>
 #include <cstdio>
@@ -95,8 +97,8 @@ int extraArg(int argc, char **argv, int *i, HostOpts *o) {
         if (a[2] == 'c') next();   /* read before host_main (main) */
     } else if (!strcmp(a, "--saves")) {
         g_cfg.saves = next();
-        o->eeprom_path = (g_eepromPath = live::absPath(g_cfg, g_cfg.saves) + "\\blastcorps.eep").c_str();
-        o->mpk_path = g_cfg.pak ? (g_mpkPath = live::absPath(g_cfg, g_cfg.saves) + "\\blastcorps.mpk").c_str() : nullptr;
+        o->eeprom_path = (g_eepromPath = live::absPath(g_cfg, g_cfg.saves) + LIVE_SEP "blastcorps.eep").c_str();
+        o->mpk_path = g_cfg.pak ? (g_mpkPath = live::absPath(g_cfg, g_cfg.saves) + LIVE_SEP "blastcorps.mpk").c_str() : nullptr;
     } else if (!strcmp(a, "--no-pak")) {
         o->mpk_path = nullptr;
     } else if (!strcmp(a, "--no-saves")) {
@@ -196,6 +198,7 @@ int extraArg(int argc, char **argv, int *i, HostOpts *o) {
 /* GUI subsystem: stderr exists when the parent handed us one (a console
  * redirect, WSL, a script); otherwise the log goes to bc.log next to the
  * exe (or in %TEMP% if that folder can't be written) */
+#ifdef _WIN32
 void setupLog(const std::string &dir) {
     HANDLE h = GetStdHandle(STD_ERROR_HANDLE);
     if (h != nullptr && h != INVALID_HANDLE_VALUE && GetFileType(h) != FILE_TYPE_UNKNOWN) return;
@@ -216,6 +219,7 @@ void setupLog(const std::string &dir) {
         setvbuf(stdout, nullptr, _IONBF, 0);
     }
 }
+#endif
 
 /* host_main's hooks */
 void optsHook(HostOpts *o) {
@@ -228,10 +232,10 @@ void optsHook(HostOpts *o) {
     o->cheats_save = g_cfg.cheatsSaveSeparate ? 1 : 0;   /* (--cheats-save on the command line overrides it) */
     if (!g_cfg.file.empty() && !g_cfg.saves.empty()) {
         const std::string dir = live::absPath(g_cfg, g_cfg.saves);
-        g_eepromPath = dir + "\\blastcorps.eep";
+        g_eepromPath = dir + LIVE_SEP "blastcorps.eep";
         o->eeprom_path = g_eepromPath.c_str();
         if (g_cfg.pak) {
-            g_mpkPath = dir + "\\blastcorps.mpk";
+            g_mpkPath = dir + LIVE_SEP "blastcorps.mpk";
             o->mpk_path = g_mpkPath.c_str();
         }
     }
@@ -309,6 +313,7 @@ void crashTestCxx() {
 
 using namespace bcexe;
 
+#ifdef _WIN32
 int main(int, char **) {
     host_gui = 1;
     /* the command line as UTF-8 (paths with any characters) */
@@ -317,6 +322,16 @@ int main(int, char **) {
     static std::vector<std::string> args;
     std::vector<char *> argv;
     for (int i = 0; i < argc; i++) args.push_back(live::utf8(wargv[i]));
+#else
+/* (the Android build's start, live_android.cpp: ARGS as a command line, DIR the app's folder, which holds
+ * bc.ini, the saves and the log the loader set up) */
+int liveMain(const std::vector<std::string> &given, const std::string &appDir) {
+    host_gui = 1;
+    static std::vector<std::string> args;
+    args = given;
+    int argc = int(args.size());
+    std::vector<char *> argv;
+#endif
     for (std::string &s : args) argv.push_back(&s[0]);
     argv.push_back(nullptr);
     /* first: the host memory below 4 GB RT64 reads through extended addresses
@@ -332,8 +347,12 @@ int main(int, char **) {
     QueryPerformanceFrequency(&g_freq);
     QueryPerformanceCounter(&g_tStart);
 
+#ifdef _WIN32
     g_cfg.dir = live::exeDir();
     setupLog(g_cfg.dir);
+#else
+    g_cfg.dir = appDir + "/";
+#endif
     /* crash dumps next to the log (bc.log's folder; the exe's when the log is stderr) */
     if (std::find(args.begin(), args.end(), std::string("--crash-dir")) == args.end()) {
         std::string dir = g_cfg.dir;

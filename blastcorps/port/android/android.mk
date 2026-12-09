@@ -37,6 +37,8 @@ SDL2_VER := 2.32.10
 SDL2_SHA256 := 5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165
 SDL2_SRC := $(AB)/SDL2-$(SDL2_VER)
 RT64_SRC := $(AB)/rt64
+EMPTY :=
+SPACE := $(EMPTY) $(EMPTY)
 
 # ---- compiler flags ----------------------------------------------------------
 # As the clang check's (port64.mk), for aarch64:
@@ -163,4 +165,134 @@ ptrcheck-a64: $(A)/ulinc.stamp $(A)/le/PRinternal/controller.h $(AP_LE)
 		$(AP_UL) || rc=1; \
 	exit $$rc
 
-.PHONY: apk game game-objs checks ptrcheck-a64
+# ---- the host side (C): platform host layer, load layer, audio, tables -----------------------------
+AH_PLAT := plat_host_posix headless_main crash_posix
+AH_OBJS := $(AH_PLAT:%=$(A)/host/plat/%.o) $(A)/host/plat/fiber_a64.o $(A)/host/rdram.o $(A)/host/inflate.o \
+	$(HL_LOAD:%=$(A)/host/load/%.o) $(A)/host/swaptab.o $(HL_AUDIO:%=$(A)/host/audio/%.o)
+AH_DEPS := src/platform/plat_host.h src/platform/port_dma.h src/rdram.h src/audio/port_audio.h $(wildcard src/load/*.h) \
+	android/android.mk
+# (headless_main.c with the live hooks: as CMakeLists.txt's bc_game_main)
+$(A)/host/plat/headless_main.o: AH_CFLAGS += -DPORT_LIVE
+$(A)/host/plat/%.o: src/platform/%.c $(AH_DEPS)
+	@mkdir -p $(@D)
+	$(CCA) $(AH_CFLAGS) -c -o $@ $<
+$(A)/host/plat/fiber_a64.o: src/platform/fiber_a64.S
+	@mkdir -p $(@D)
+	$(CCA) -c -o $@ $<
+$(A)/host/%.o: src/%.c $(AH_DEPS)
+	@mkdir -p $(@D)
+	$(CCA) $(AH_CFLAGS) -Isrc/load -c -o $@ $<
+$(A)/gen/swaptab.c: tools/swaptab.py inputs/typemap.txt data/image_widths.txt data/image_static.txt \
+		data/image_overrides.txt inputs/addrs.txt
+	@mkdir -p $(@D)
+	$(PYTHON) tools/swaptab.py inputs/typemap.txt data/image_widths.txt $@ $(A)/gen/swaptab_report.txt \
+		--static data/image_static.txt inputs/addrs.txt --maps inputs/hd_code.us.v11.map inputs/hd_front_end.us.v11.map \
+		> $(A)/gen/swaptab_coverage.txt
+$(A)/host/swaptab.o: $(A)/gen/swaptab.c src/load/port_load.h
+	@mkdir -p $(@D)
+	$(CCA) $(AH_CFLAGS) -Isrc/load -c -o $@ $<
+$(A)/gen/version.h: FORCE
+	@mkdir -p $(@D)
+	@echo '#define BC_VERSION "$(GIT_HASH)-android"' > $@.tmp
+	@cmp -s $@.tmp $@ || mv $@.tmp $@; rm -f $@.tmp
+
+# the link tables: the N64 data symbols (a linker script) and the stubs (gensyms.py linkelf), the copy
+# table of the native initialisers (copytab64), the pointer table (ptrtab-in, from inputs/nmptrs.txt)
+$(A)/link/game.txt: $(AG_PINNED)
+	@mkdir -p $(@D)
+	@printf '%s\n' $(AG_PINNED) > $@
+$(A)/link/host.txt: $(AH_OBJS)
+	@mkdir -p $(@D)
+	@printf '%s\n' $(AH_OBJS) > $@
+$(A)/link/n64syms.ld $(A)/link/stubs.c &: $(A)/link/game.txt $(A)/link/host.txt tools/gensyms.py tools/elfpin.py \
+		inputs/elfsyms.txt
+	cd $(ROOT) && $(PYTHON) port/tools/gensyms.py linkelf $(A)/link port/inputs/elfsyms.txt bc_n64_anchor \
+		--game $(A)/link/game.txt --host $(A)/link/host.txt
+$(A)/link/copytab.c: $(AG_RECS) inputs/addrs.txt tools/gensyms.py
+	@printf '%s\n' $(AG_RECS) > $(A)/link/recs.txt
+	$(PYTHON) tools/gensyms.py copytab64 $@ inputs/addrs.txt @$(A)/link/recs.txt
+$(A)/link/ptrtab.c: $(AG_RECS) inputs/nmptrs.txt tools/gensyms.py
+	@printf '%s\n' $(AG_RECS) > $(A)/link/recs.txt
+	$(PYTHON) tools/gensyms.py ptrtab-in $@ inputs/nmptrs.txt @$(A)/link/recs.txt
+$(A)/link/%.o: $(A)/link/%.c src/rdram.h
+	$(CCA) $(AH_CFLAGS) -w -Isrc -c -o $@ $<
+AT_OBJS := $(A)/link/stubs.o $(A)/link/copytab.o $(A)/link/ptrtab.o
+$(A)/objs.txt: $(AG_PINNED) $(AH_OBJS) $(AT_OBJS)
+	@printf '%s\n' $(AG_PINNED) $(AH_OBJS) $(AT_OBJS) > $@.tmp
+	@cmp -s $@.tmp $@ || mv $@.tmp $@; rm -f $@.tmp
+
+# ---- the native libraries (android/native/CMakeLists.txt: SDL2, RT64, src/live, the link) ----------
+$(SDL2_SRC)/.ok:
+	@mkdir -p $(AB)/dl
+	[ -f $(AB)/dl/SDL2-$(SDL2_VER).tar.gz ] || curl -fL -o $(AB)/dl/SDL2-$(SDL2_VER).tar.gz \
+		https://github.com/libsdl-org/SDL/releases/download/release-$(SDL2_VER)/SDL2-$(SDL2_VER).tar.gz
+	echo "$(SDL2_SHA256)  $(AB)/dl/SDL2-$(SDL2_VER).tar.gz" | sha256sum -c
+	rm -rf $(SDL2_SRC) && tar xzf $(AB)/dl/SDL2-$(SDL2_VER).tar.gz -C $(AB)
+	touch $@
+# RT64 at the pin with the Windows build's patches and the Android ones (cmake/rt64_pin.cmake), plus
+# its DXC binaries (the dxc-bin submodule: dxc-linux compiles the shaders to SPIR-V on this machine)
+RT64_PATCHES = $(shell grep -o '[0-9]\{4\}-[a-z0-9-]*\.patch' cmake/rt64_pin.cmake)
+RT64_COMMIT = $(shell grep -o '[0-9a-f]\{40\}' cmake/rt64_pin.cmake)
+$(RT64_SRC)/.android_ok: cmake/rt64_pin.cmake $(wildcard rt64/patches/*.patch) cmake/fetch_rt64.cmake
+	cmake -DDEST=$(RT64_SRC) -DCOMMIT=$(RT64_COMMIT) "-DPATCHES=$(subst $(SPACE),;,$(abspath $(RT64_PATCHES:%=rt64/patches/%)))" \
+		-P cmake/fetch_rt64.cmake
+	git -C $(RT64_SRC) -c core.longpaths=true submodule update -q --init src/contrib/dxc
+	touch $@
+$(A)/host/file_to_c: $(RT64_SRC)/.android_ok
+	@mkdir -p $(@D)
+	g++ -O2 -std=c++17 -o $@ $(RT64_SRC)/src/tools/file_to_c/file_to_c.cpp
+NATIVE := $(A)/cmake
+$(NATIVE)/build.ninja: android/native/CMakeLists.txt $(SDL2_SRC)/.ok $(RT64_SRC)/.android_ok $(A)/host/file_to_c
+	cmake -S android/native -B $(NATIVE) -G Ninja -DCMAKE_TOOLCHAIN_FILE=$(NDK)/build/cmake/android.toolchain.cmake \
+		-DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-$(API) -DANDROID_STL=c++_static -DCMAKE_BUILD_TYPE=Release \
+		-DBC_PORT=$(CURDIR) -DBC_RT64=$(RT64_SRC) -DBC_SDL2=$(SDL2_SRC) -DBC_FILE_TO_C=$(A)/host/file_to_c \
+		-DBC_GEN=$(A)/gen -DBC_OBJ_LIST=$(A)/objs.txt -DBC_N64SYMS=$(A)/link/n64syms.ld
+native: $(NATIVE)/build.ninja $(A)/objs.txt $(A)/link/n64syms.ld $(A)/gen/version.h
+	ninja -C $(NATIVE) bcgame main SDL2
+game: native
+
+# ---- the APK (no Gradle: javac, d8, aapt2, zipalign, apksigner) ----------------------------------
+APKD := $(A)/apk
+KEYSTORE ?= $(AB)/debug.keystore
+SDL2_JAVA := $(SDL2_SRC)/android-project/app/src/main/java
+JAVA_SRCS := $(shell find $(SDL2_JAVA) android/app/java -name '*.java' 2>/dev/null)
+APK_NAME := BlastDecorps-$(GIT_HASH)-debug.apk
+$(KEYSTORE):
+	$(JAVA_HOME)/bin/keytool -genkeypair -keystore $@ -storepass android -alias androiddebugkey -keypass android \
+		-keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+$(APKD)/classes.dex: $(JAVA_SRCS) $(SDL2_SRC)/.ok
+	rm -rf $(APKD)/classes $(APKD)/dex && mkdir -p $(APKD)/classes $(APKD)/dex
+	$(JAVA_HOME)/bin/javac -nowarn -source 8 -target 8 -Xlint:-options -encoding UTF-8 -classpath $(ANDROID_JAR) \
+		-d $(APKD)/classes $(shell find $(SDL2_JAVA) android/app/java -name '*.java')
+	PATH=$(JAVA_HOME)/bin:$$PATH $(BT)/d8 --release --min-api $(API) --lib $(ANDROID_JAR) --output $(APKD)/dex \
+		$$(find $(APKD)/classes -name '*.class')
+	cp $(APKD)/dex/classes.dex $@
+apk: native $(APKD)/classes.dex $(KEYSTORE) android/app/AndroidManifest.xml android/tools/apkzip.py
+	@mkdir -p $(APKD)
+	$(BT)/aapt2 link -o $(APKD)/base.apk --manifest android/app/AndroidManifest.xml -I $(ANDROID_JAR) \
+		--min-sdk-version $(API) --target-sdk-version 36 --version-code 1 --version-name $(GIT_HASH)
+	@# (without debug information in the APK; the full library stays in the build tree and goes next to the
+	@# APK as BlastDecorps-<hash>-libbcgame.so, for naming the addresses of a crash report)
+	@mkdir -p $(APKD)/lib
+	$(STRIP) --strip-debug -o $(APKD)/lib/libbcgame.so $(NATIVE)/libbcgame.so
+	$(STRIP) --strip-debug -o $(APKD)/lib/libmain.so $(NATIVE)/libmain.so
+	$(STRIP) --strip-debug -o $(APKD)/lib/libSDL2.so $(NATIVE)/sdl2/libSDL2.so
+	$(PYTHON) android/tools/apkzip.py $(APKD)/base.apk $(APKD)/unaligned.apk $(APKD)/classes.dex \
+		lib/arm64-v8a=$(APKD)/lib/libbcgame.so lib/arm64-v8a=$(APKD)/lib/libmain.so lib/arm64-v8a=$(APKD)/lib/libSDL2.so
+	$(BT)/zipalign -f -P 16 4 $(APKD)/unaligned.apk $(APKD)/aligned.apk
+	PATH=$(JAVA_HOME)/bin:$$PATH $(BT)/apksigner sign --ks $(KEYSTORE) --ks-pass pass:android --key-pass pass:android \
+		--out $(APKD)/$(APK_NAME) $(APKD)/aligned.apk
+	PATH=$(JAVA_HOME)/bin:$$PATH $(BT)/apksigner verify $(APKD)/$(APK_NAME)
+	@mkdir -p $(APK_OUT)
+	cp $(APKD)/$(APK_NAME) $(APK_OUT)/
+	cp $(NATIVE)/libbcgame.so $(APK_OUT)/BlastDecorps-$(GIT_HASH)-libbcgame.so
+	@echo "APK: $(APK_OUT)/$(APK_NAME)"
+
+# ---- checks without the device --------------------------------------------------------------------
+checks: ptrcheck-a64 apk
+	$(PYTHON) android/tools/libcheck.py --n64 $(A)/link/abs_syms.txt $(TC)/bin/llvm-nm $(NATIVE)/libbcgame.so \
+		$(READELF) $(APKD)/lib/libbcgame.so $(APKD)/lib/libmain.so \
+		$(APKD)/lib/libSDL2.so -- $(APKD)/$(APK_NAME)
+
+FORCE:
+.PHONY: apk game native game-objs checks ptrcheck-a64 FORCE

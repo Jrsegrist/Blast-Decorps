@@ -2,7 +2,7 @@
  * report in bc.log (always on: every 10 s, per settings segment and at exit) with the spikes' causes, the
  * content times (RT64 patch 0008), long retraces and RT64's texture census, and --perf-log.  They only read
  * clocks and counters: the game never sees them. */
-#include <windows.h>
+#include "live_os.h"
 
 #include <algorithm>
 #include <atomic>
@@ -21,7 +21,9 @@
 #include "hle/rt64_workload_queue.h"
 #include "render/rt64_raster_shader_cache.h"
 #include "render/rt64_texture_cache.h"
+#ifdef _WIN32
 #include "plume_d3d12.h"
+#endif
 
 #include "live_interp.h"
 #include "live_menu.h"
@@ -101,11 +103,13 @@ void flipThread() {
 
 void flipStart() {
     if (g_flip.path == nullptr) return;
+#ifdef _WIN32
     if (!g_opt.vulkan) {
         auto *sc = static_cast<plume::D3D12SwapChain *>(g_app->swapChain.get());
         g_flip.dxgi = sc->d3d;
         g_flip.thread = std::thread(flipThread);
     }
+#endif
 }
 
 /* at exit (host_exit_hook), or before the renderer ends (shutdown); once */
@@ -229,6 +233,10 @@ void counterCycle() {
 }
 
 unsigned displayHz() {
+#ifndef _WIN32
+    SDL_DisplayMode m = {};
+    return SDL_GetCurrentDisplayMode(0, &m) == 0 && m.refresh_rate > 0 ? unsigned(m.refresh_rate) : 0;
+#else
     HMONITOR mon = MonitorFromWindow(HWND(host_gui_window), MONITOR_DEFAULTTONEAREST);
     MONITORINFOEXW mi = {};
     mi.cbSize = sizeof mi;
@@ -236,6 +244,7 @@ unsigned displayHz() {
     dm.dmSize = sizeof dm;
     if (!GetMonitorInfoW(mon, &mi) || !EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm)) return 0;
     return dm.dmDisplayFrequency;
+#endif
 }
 
 /* ---- frame times (always measured; bc.log every 10 s and at exit) -----------
@@ -531,7 +540,11 @@ std::string frameSettings() {
         sx = g_app->sharedQueueResources->resolutionScale.x;
         sy = g_app->sharedQueueResources->resolutionScale.y;
     }
+#ifdef _WIN32
     const bool tearing = !g_opt.vulkan && static_cast<plume::D3D12Interface *>(g_app->renderInterface.get())->allowTearing;
+#else
+    const bool tearing = false;
+#endif
     char buf[400];
     snprintf(buf, sizeof buf, "display %u Hz, RT64 target %u/s (game %u/s), pacing %s, vsync %s, %s, tearing %s, "
              "window %dx%d, drawn at %.0fx%.0f, MSAA %ux",

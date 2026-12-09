@@ -1,6 +1,6 @@
 /* The level viewer's input (viewer_internal.h): keyboard, mouse and game controllers while it holds the
  * game; the free camera's and the model view's step. */
-#include <windows.h>
+#include "live_os.h"
 
 #include <algorithm>
 #include <cmath>

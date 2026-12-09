@@ -37,7 +37,7 @@
  * The controls: in play, the camera bindings (default: the right stick) drive
  * the camera and not the N64 buttons bound to the same inputs (the C buttons'
  * right stick); outside play the right stick is the C buttons as before. */
-#include <windows.h>
+#include "live_os.h"
 
 #include <algorithm>
 #include <atomic>

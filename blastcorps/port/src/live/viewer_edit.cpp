@@ -3,7 +3,10 @@
  * file, plus the changes a loaded mod already makes to it); the markers and the inspector show that copy
  * while editing.  Apply gives the game the edited file (port_level_set_edit) and reloads the level through
  * the game's own set-up, so what is shown afterwards is the game running it. */
-#include <windows.h>
+#include "live_os.h"
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -405,7 +408,11 @@ bool saveMod(const std::string &name, bool enable) {
         return false;
     }
     const std::string dir = modsDir();
+#ifdef _WIN32
     CreateDirectoryW(wide(dir).c_str(), nullptr);
+#else
+    mkdir(dir.c_str(), 0755);
+#endif
     const std::string path = dir + clean + ".bcmod";
     char desc[200];
     LgEdit ge;

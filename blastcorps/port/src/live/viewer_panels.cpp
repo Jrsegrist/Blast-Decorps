@@ -1,7 +1,10 @@
 /* The level viewer's overlays and panels (viewer_internal.h): markers, labels, the carrier's route, height
  * zones and collision outlines over the picture; the model view; the Inspector, the Level viewer panel, the
  * editor's Changes panel and the status line (Dear ImGui, drawn over the picture by live_menu.cpp's overlay). */
-#include <windows.h>
+#include "live_os.h"
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -252,17 +255,33 @@ std::string shotPath(const std::string &name) {
     std::string dir = g_env.shotDir;
     if (dir.empty()) {
         dir = g_env.cfg != nullptr ? g_env.cfg->dir + "screenshots" : "screenshots";
+#ifdef _WIN32
         CreateDirectoryW(wide(dir).c_str(), nullptr);
+#else
+        mkdir(dir.c_str(), 0755);
+#endif
     }
+#ifdef _WIN32
     return dir + "\\" + name + ".png";
+#else
+    return dir + "/" + name + ".png";
+#endif
 }
 
 std::string autoShotName(bool overlays) {
     char b[96];
+#ifdef _WIN32
     SYSTEMTIME t;
     GetLocalTime(&t);
     snprintf(b, sizeof b, "viewer_L%02d_%04u%02u%02u_%02u%02u%02u%s", g_fz.levelNo, t.wYear, t.wMonth, t.wDay, t.wHour,
              t.wMinute, t.wSecond, overlays ? "_overlays" : "");
+#else
+    const time_t now = time(nullptr);
+    struct tm t;
+    localtime_r(&now, &t);
+    snprintf(b, sizeof b, "viewer_L%02d_%04d%02d%02d_%02d%02d%02d%s", g_fz.levelNo, t.tm_year + 1900, t.tm_mon + 1,
+             t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec, overlays ? "_overlays" : "");
+#endif
     return b;
 }
 

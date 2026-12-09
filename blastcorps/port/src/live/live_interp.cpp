@@ -58,7 +58,7 @@
  *    in the orbit camera's fast turns.  Nothing else changes.
  *
  * No GPL code: written against RT64's (MIT) API. */
-#include <windows.h>
+#include "live_os.h"
 
 #include <cmath>
 #include <cstdint>

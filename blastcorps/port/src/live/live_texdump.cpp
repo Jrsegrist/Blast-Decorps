@@ -15,7 +15,7 @@
  * bytes), encodes PNG (miniz, inside RT64's library) and writes the file and,
  * at most every two seconds and when stopping, index.csv (through a .tmp
  * file).  Nothing here writes to N64 memory or changes what RT64 draws. */
-#include <windows.h>
+#include "live_os.h"
 
 #include <algorithm>
 #include <array>
@@ -155,7 +155,11 @@ bool writeIndex() {
         }
         if (!out) return false;
     }
+#ifdef _WIN32
     return MoveFileExW(wide(tmp).c_str(), wide(g_dir + "index.csv").c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+#else
+    return rename(tmp.c_str(), (g_dir + "index.csv").c_str()) == 0;
+#endif
 }
 
 std::string alphaClass(const std::vector<uint8_t> &px) {

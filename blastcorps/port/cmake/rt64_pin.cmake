@@ -24,3 +24,9 @@ set(BC_RT64_PATCH_NAMES
     0007-pacing-and-pivots.patch
     0008-picture-content.patch
 )
+# The Android build (port/android/android.mk) applies these after the ones above
+# (the Windows build doesn't, so its RT64 tree and stamp stay as they are):
+#   0009  Android (Vulkan, a host DXC and file_to_c, no file dialogs, no X11)
+set(BC_RT64_ANDROID_PATCH_NAMES
+    0009-android.patch
+)

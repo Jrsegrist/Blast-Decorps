@@ -2,7 +2,10 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
-#include <windows.h>
+#include "live_os.h"
+#ifndef _WIN32
+#include <pthread.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -102,7 +105,9 @@ std::vector<std::string> PadSet::names() const {
 
 /* ---- the controllers' thread ------------------------------------------------------- */
 bool InputThread::start(std::string &error) {
+#ifdef _WIN32
     wake_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+#endif
     quit_ = false;
     thread_ = std::thread([this] { run(); });
     std::unique_lock<std::mutex> lock(mutex_);
@@ -119,9 +124,13 @@ bool InputThread::start(std::string &error) {
 void InputThread::stop() {
     if (!thread_.joinable()) return;
     quit_ = true;
+#ifdef _WIN32
     SetEvent(static_cast<HANDLE>(wake_));
     thread_.join();
     CloseHandle(static_cast<HANDLE>(wake_));
+#else
+    thread_.join();
+#endif
     wake_ = nullptr;
 }
 
@@ -151,7 +160,11 @@ void InputThread::run() {
     LARGE_INTEGER freq, t0, t1;
     QueryPerformanceFrequency(&freq);
     QueryPerformanceCounter(&t0);
+#ifdef _WIN32
     SetThreadDescription(GetCurrentThread(), L"bc controllers");
+#else
+    pthread_setname_np(pthread_self(), "bc controllers");
+#endif
     PadSet pads;
     if (SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER) != 0) {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -174,6 +187,7 @@ void InputThread::run() {
     while (!quit_) {
         /* about every millisecond, or at once when Windows has messages for SDL's device windows (Raw Input's
          * reports and device changes) */
+#ifdef _WIN32
         HANDLE h = static_cast<HANDLE>(wake_);
         MsgWaitForMultipleObjects(1, &h, FALSE, 1, QS_ALLINPUT);
         if (quit_) break;
@@ -183,6 +197,12 @@ void InputThread::run() {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+#else
+        /* (Android: SDL's Java side queues the controllers' events; every millisecond) */
+        Sleep(1);
+        if (quit_) break;
+        QueryPerformanceCounter(&t0);
+#endif
         SDL_JoystickUpdate();   /* the drivers' updates and device detection */
         if (testHook) {
             SDL_LockJoysticks();

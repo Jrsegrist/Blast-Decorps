@@ -9,7 +9,10 @@
  * are skipped while a preview is on (their boxes are the old ones).  Splits, paint and texture slots change the
  * lists themselves: Apply shows them.  Apply rebuilds the level file (lg_apply: display lists, collision grids,
  * visibility) and the game sets the level up again from it, so what is shown afterwards is the game running it. */
-#include <windows.h>
+#include "live_os.h"
+#ifndef _WIN32
+#include <dirent.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -584,6 +587,7 @@ std::string texturesDir() {
 void listPngs() {
     g_pngList.clear();
     g_pngListed = true;
+#ifdef _WIN32
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW(wide(texturesDir() + "*.png").c_str(), &fd);
     if (h == INVALID_HANDLE_VALUE) return;
@@ -591,12 +595,24 @@ void listPngs() {
         if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) g_pngList.push_back(utf8(fd.cFileName));
     } while (FindNextFileW(h, &fd));
     FindClose(h);
+#else
+    DIR *d = opendir(texturesDir().c_str());
+    if (d == nullptr) return;
+    while (struct dirent *e = readdir(d)) {
+        const std::string n = e->d_name;
+        if (e->d_type != DT_DIR && n.size() > 4 && _stricmp(n.c_str() + n.size() - 4, ".png") == 0) g_pngList.push_back(n);
+    }
+    closedir(d);
+#endif
     std::sort(g_pngList.begin(), g_pngList.end(), [](const std::string &a, const std::string &b) {
         return _stricmp(a.c_str(), b.c_str()) < 0;
     });
 }
 
 std::string pngDialog() {
+#ifndef _WIN32
+    return std::string();   /* (no file dialog outside Windows) */
+#else
     std::wstring buf(32768, L'\0');
     OPENFILENAMEW ofn = {};
     ofn.lStructSize = sizeof ofn;
@@ -608,6 +624,7 @@ std::string pngDialog() {
     if (!GetOpenFileNameW(&ofn)) return std::string();
     buf.resize(wcslen(buf.c_str()));
     return utf8(buf);
+#endif
 }
 
 /* the PNG for the slot (its size and format from the lists that use it): converted, packed the slot's way,

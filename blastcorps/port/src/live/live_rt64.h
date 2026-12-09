@@ -9,7 +9,7 @@
 #ifndef LIVE_RT64_H
 #define LIVE_RT64_H
 
-#include <windows.h>
+#include "live_os.h"
 
 #include <atomic>
 #include <cstdint>
@@ -99,6 +99,9 @@ extern bool g_presentLegacy;                /* --present-legacy (testing): RT64'
 extern bool g_ubershadersOnly;              /* --ubershaders-only (testing) */
 const char *pacingName();
 void prestart(HostOpts *o);
+#ifndef _WIN32
+void logDevice();                           /* live_android.cpp: the GPU and driver, into the log */
+#endif
 
 /* ---- screenshots (live_shots.cpp) ---- */
 void saveFrame(const HostViRegs &r, unsigned frame);

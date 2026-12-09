@@ -1,7 +1,7 @@
 /* The level viewer's test script, --viewer-test "OP;OP;..." (viewer_internal.h; the ops: runTestOp,
  * runEditOp, runTerrainOp, vpadOp): camera moves, records, screenshots, the editor's and the terrain tools'
  * actions through the same paths the mouse takes, and a virtual game controller. */
-#include <windows.h>
+#include "live_os.h"
 
 #include <algorithm>
 #include <chrono>

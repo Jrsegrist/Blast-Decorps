@@ -18,7 +18,7 @@
  * Its parts (the editor, the terrain tools, the panels, input, the test script): viewer_internal.h.
  *
  * No GPL code: written against RT64's (MIT) API and the game's own data. */
-#include <windows.h>
+#include "live_os.h"
 
 #include <algorithm>
 #include <chrono>

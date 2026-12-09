@@ -1,0 +1,117 @@
+# port/android: the Android build (arm64)
+
+An APK of the port for Android 10+ (minSdk 29, targetSdk 36) on 64-bit ARM
+(arm64-v8a), first for the Retroid Pocket Duo (Qualcomm Q-7790, Adreno 722,
+Android 16). The game logic, platform layer and renderer are the Windows
+build's (bc.exe): the same game C, `src/platform`, `src/load`, `src/audio`
+and `src/live` with RT64, here with Vulkan only. Stage 1: it builds, and is
+meant to reach the title screen; nothing of it has run on a device yet.
+Players: `docs/android.md`.
+
+```
+make -C port -f android/android.mk apk       # BlastDecorps-<hash>-debug.apk -> APK_OUT
+make -C port -f android/android.mk checks    # + ptrcheck-a64 and libcheck.py (no device needed)
+make -C port -f android/android.mk game-objs # only the pinned game objects
+```
+
+Needs, in WSL (no root): the Android SDK at `ANDROID_HOME` (default
+`~/android-sdk`) with NDK r30 (30.0.16248370), build-tools 37.0.0,
+`platforms;android-36` and a JDK 17 at `$ANDROID_HOME/jdk` (or `JAVA_HOME`);
+CMake, Ninja, Python 3, git, curl, g++ (for RT64's `file_to_c`). Every build
+product and the third-party sources go to `AB` (default `~/bcandroid`, outside
+the repository); the APK is copied to `APK_OUT` (default
+`C:\Users\jrseg\BlastCorpsBuild\android`). Not Gradle: javac, d8, aapt2,
+zipalign and apksigner from the SDK, a debug keystore made with keytool in
+`AB`. The build takes the decomp's facts from `port/inputs` (as the MSVC
+build): no NON_MATCHING build, IDO or ROM is needed.
+
+Third-party code (fetched into `AB`, none in the repository or the APK
+beyond the compiled libraries): SDL2 2.32.10 (zlib licence; source release,
+SHA-256 in android.mk; its Java glue `org.libsdl.app` goes into the APK),
+RT64 at the Windows build's pin with patches 0003-0008 and the Android one,
+0009 (`cmake/rt64_pin.cmake`, `BC_RT64_ANDROID_PATCH_NAMES`), and RT64's
+submodules (its `dxc-bin` too: `dxc-linux` compiles RT64's shaders to SPIR-V
+on the build machine; nothing of DXC is in the APK). zstd's dictionary
+builder is left out of the Android build (it needs `qsort_r`, which bionic has
+from API 36; RT64 only decompresses).
+
+## What the APK holds
+
+| file | what |
+|---|---|
+| `classes.dex` | SDL2's `SDLActivity` and `BlastActivity` (`app/java`), which only names the libraries |
+| `lib/arm64-v8a/libSDL2.so` | SDL2 |
+| `lib/arm64-v8a/libmain.so` | the loader (`loader/bc_loader.c`): SDLActivity's `SDL_main` |
+| `lib/arm64-v8a/libbcgame.so` | the game: pinned game objects, the host layers, `src/live`, RT64 (static) |
+
+The libraries are extracted at install (`extractNativeLibs`) and stored
+uncompressed, 16 KB-aligned (`zipalign -P 16`); every PT_LOAD is 16 KB-aligned
+(`-z max-page-size=16384`), for devices with 16 KB pages.
+
+## The game's memory: N64 memory at 0x80000000, the library just above it
+
+The 64-bit Windows build keeps N64 memory at 0x80000000 with 4-byte pointer
+fields (`__ptr32 __uptr`, `port_n64ptr.h`) and needs every host address the
+game is given (code, statics, stacks) below 4 GB; its exe is linked at a
+fixed base. On Android the game is a shared library the app loads, which
+Android puts wherever it likes (high). The fix, as narrow as it could be:
+
+- **The library is linked at 0x80800000** (`--image-base`, right above N64
+  memory, `native/CMakeLists.txt`) and **loaded exactly there**: the loader
+  (`libmain.so`) reads the library's program headers, reserves
+  [0x80000000, 0x80800000 + its size) with `mmap(MAP_FIXED_NOREPLACE)` (the
+  kernel refuses if anything is mapped there: the loader then stops with a
+  message on screen and logs the mappings below 4 GB), and loads it with
+  `android_dlopen_ext(ANDROID_DLEXT_RESERVED_ADDRESS)` at the start of the
+  reservation above N64 memory. It checks the library landed at its link
+  address (bias 0), gives N64 memory's 8 MB back, and calls
+  `bc_android_main`; `rdram.c` then maps N64 memory with
+  `MAP_FIXED_NOREPLACE`.
+- **N64 data symbols.** The objects are pinned as the Windows build's
+  (`tools/elfpin.py`, coffpin.py for ELF: the same records), and the symbols
+  defined at their N64 addresses by a linker script (`gensyms.py linkelf`).
+  A shared library can't reach an absolute symbol PC-relatively, so each is
+  written relative to a symbol of the library (`bc_n64_anchor`):
+  section-relative, at the right address when the library is at its link
+  address (which the loader guarantees). The version script exports only
+  `bc_android_main`, so no symbol can be preempted; there are no text
+  relocations (`-z text`).
+- **Below 4 GB**: the library's own code and data are; the fiber stacks
+  (24 x 1 MB) and the low memory RT64 reads through extended addresses are
+  static arrays of the library (`.bss`: no file space); the whole game runs on
+  an 8 MB stack of the library too (`host_run_low`), not on SDL's thread's
+  (high) stack. The C heap is above 4 GB, as in the Windows AddressSanitizer
+  build: only host code keeps heap blocks (`rdram.c` allows it).
+
+## aarch64 and Android differences, and what handles them
+
+| assumption of the x64 build | on aarch64 Android | handled by |
+|---|---|---|
+| `__ptr32 __uptr` on x86_64 only | NDK r30's clang supports it on aarch64 | `port_n64ptr.h` (clang only) |
+| `long` is 32 bits (LLP64) | LP64: 64 bits | `tools/long32.py` on the build's copies of ultralib's headers and sources |
+| `char` is signed | unsigned | `-fsigned-char` |
+| `long double` is `double` (`-mlong-double-64`) | 128 bits, the driver refuses the flag | `-Xclang -mlong-double-64` |
+| no FMA contraction | clang fuses by default | `-ffp-contract=off` |
+| MXCSR FTZ | FPCR.FZ (also flushes denormal inputs) | `plat_host_posix.c host_set_fpu_mode` |
+| Windows fibers | bionic has no ucontext | `fiber_a64.S` + `plat_host_posix.c` |
+| VirtualAlloc, fixed-base exe | mmap, a library | `rdram.c`, the loader |
+| COFF pinning | ELF | `elfpin.py`, `gensyms.py linkelf` |
+| clang assumes 16-byte alignment of N64 arrays (x86 `movaps` faults) | aarch64 loads/stores of any width work unaligned | nothing (no `llalign64.py` pass) |
+| `--sync`/`--calls` entry hooks (x64 code patching), `--watch`, minidumps | | not on Android (`crash_posix.c`: signal handler, frame-pointer backtrace) |
+| `src/live`: windows.h, QPC, DXGI, file dialogs, PrintWindow | | `live_os.h` stand-ins, `#ifdef _WIN32` |
+
+`make -C port -f android/android.mk ptrcheck-a64` runs the pointer-width
+audit and the record-layout comparison (`ptrcheck64.py`, `layout64.py`) with
+the NDK's clang for aarch64; `layout_check.c` and the game's
+`STATIC_ASSERT_SIZE`s check the records at compile time.
+
+## On the device
+
+`/sdcard/Android/data/io.github.jrsegrist.blastdecorps/files` holds the ROM
+(the first `.z64`/`.v64`/`.n64` file there that is Blast Corps (USA)
+(Rev 1); without one, a message says where to put it), `bc.ini`, `saves/`,
+`bc.log` (stdout and stderr, which the loader also sends to logcat, tag
+`BlastDecorps`) and `bc-crash-*.txt`. The log has the device (model,
+Android version, SoC, page size), the reservation, and once RT64 is up the
+Vulkan device, driver and API version and the features RT64 uses that the
+device lacks.

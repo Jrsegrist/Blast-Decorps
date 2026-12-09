@@ -144,10 +144,15 @@
  * holds the device queue near 60 ms against clock drift, and a queue that
  * grew past 0.3 s (after a stall) is dropped.  With --no-pace nothing plays.
  */
-#include <windows.h>
+#include "live_os.h"
+#ifdef _WIN32
 #include <shellapi.h>
 #include <shlobj.h>
 #include <io.h>
+#else
+#include <sys/stat.h>
+#include <filesystem>
+#endif
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -170,7 +175,9 @@
 #include "render/rt64_render_target.h"
 #include "render/rt64_texture_cache.h"
 #include "rhi/rt64_render_hooks.h"
+#ifdef _WIN32
 #include "plume_d3d12.h"
+#endif
 
 #include "render/rt64_raster_shader_cache.h"
 
@@ -1532,6 +1539,11 @@ std::wstring quoteArg(const std::wstring &a) {
 }
 
 void restartWithoutViewer() {
+#ifndef _WIN32
+    /* (Android: the app can't start itself again; it closes) */
+    host_log("live: the level viewer was left: the app closes (start it again)\n");
+    shutdown(0);
+#else
     int argc = 0;
     wchar_t **wargv = CommandLineToArgvW(GetCommandLineW(), &argc);
     std::wstring cmd;
@@ -1560,22 +1572,35 @@ void restartWithoutViewer() {
         host_log("live: could not start bc.exe again (error %lu)\n", (unsigned long) GetLastError());
     }
     shutdown(0);
+#endif
 }
 
 /* the save files' folder must exist before the platform opens them */
 void makeSaveDirs(const HostOpts *o) {
     for (const char *p : {o->eeprom_path, o->mpk_path}) {
         if (p == nullptr) continue;
+#ifndef _WIN32
+        {
+            std::error_code ec;
+            const std::filesystem::path dir = std::filesystem::path(p).parent_path();
+            if (!dir.empty() && !std::filesystem::create_directories(dir, ec) && ec)
+                g_cfg.warnings.push_back("can't create the saves folder " + dir.string() + " (" + ec.message() +
+                                         "): the game won't be saved");
+            continue;
+        }
+#endif
         std::wstring w = live::wide(p);
         size_t slash = w.find_last_of(L"\\/");
         if (slash == std::wstring::npos || slash == 0) continue;
         std::wstring dir = w.substr(0, slash);
+#ifdef _WIN32
         wchar_t full[32768];
         if (GetFullPathNameW(dir.c_str(), 32768, full, nullptr) == 0) continue;
         int r = SHCreateDirectoryExW(nullptr, full, nullptr);
         if (r != ERROR_SUCCESS && r != ERROR_ALREADY_EXISTS && r != ERROR_FILE_EXISTS)
             g_cfg.warnings.push_back("can't create the saves folder " + live::utf8(full) +
                                      " (error " + std::to_string(r) + "): the game won't be saved");
+#endif
     }
 }
 
@@ -1630,7 +1655,9 @@ void prestart(HostOpts *o) {
         host_message(msg.c_str(), 0);
     }
 
+#ifdef _WIN32
     timeBeginPeriod(1);   /* 1 ms Sleep granularity for the pacing */
+#endif
     /* DPI aware: the swap chain gets the display's real pixels (a sharp
      * picture on scaled desktops, e.g. 1920x1080 at 125 %); window sizes stay
      * in desktop points, so the window looks as large as before */
@@ -1671,10 +1698,14 @@ void prestart(HostOpts *o) {
     SDL_SysWMinfo wm;
     SDL_VERSION(&wm.version);
     if (!SDL_GetWindowWMInfo(g_window, &wm)) host_fatal("SDL_GetWindowWMInfo: %s", SDL_GetError());
-    host_gui_window = wm.info.win.window;
 
     RT64::Application::Core core = {};
+#ifdef _WIN32
+    host_gui_window = wm.info.win.window;
     core.window = wm.info.win.window;
+#elif defined(__ANDROID__)
+    core.window = wm.info.android.window;   /* (an ANativeWindow: plume's Vulkan surface) */
+#endif
     core.HEADER = g_header;
     core.RDRAM = rdramBase();
     core.DMEM = g_dmem;
@@ -1714,7 +1745,11 @@ void prestart(HostOpts *o) {
     if (g_opt.paceLog != nullptr) g_presentTimes = new double[kMaxPresents];
     /* the present thread's hook: --pace-log's times, the settings menu */
     RT64::SetRenderHooks(nullptr, drawHook, deinitHook);
+#ifdef _WIN32
     RT64::Application::SetupResult res = g_app->setup(GetCurrentThreadId());
+#else
+    RT64::Application::SetupResult res = g_app->setup(0);
+#endif
     if (res != RT64::Application::SetupResult::Success || !g_app->device)
         host_fatal("The renderer (RT64) could not start with %s (setup result %d).\n\n"
                    "Your graphics card or driver may not support it. Try the other graphics API: set\n"
@@ -1728,7 +1763,11 @@ void prestart(HostOpts *o) {
         host_log("live: --ubershaders-only: every draw with RT64's ubershader\n");
     }
     /* frame times: every present (and --flip-log's records) */
+#ifdef _WIN32
     if (!g_opt.vulkan) g_ft.dxgi = static_cast<plume::D3D12SwapChain *>(g_app->swapChain.get())->d3d;
+#else
+    logDevice();   /* the GPU, its driver and Vulkan version (what an Android user sends back) */
+#endif
     g_app->presentQueue->presentedHook = framePresented;
     flipStart();
     live::MenuEnv menu;

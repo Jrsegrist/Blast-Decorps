@@ -65,7 +65,7 @@
  * With video.aspect = original nothing is wrapped or changed.
  *
  * No GPL code: written against RT64's (MIT) API. */
-#include <windows.h>
+#include "live_os.h"
 
 #include <algorithm>
 #include <cmath>

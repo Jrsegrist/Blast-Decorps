@@ -1,7 +1,11 @@
 /* bc.exe's player-facing setup: config file, bindings, ROM check (see
  * live_setup.h). */
-#include <windows.h>
+#include "live_os.h"
+#ifdef _WIN32
 #include <commdlg.h>
+#else
+#include <sys/stat.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -282,6 +286,44 @@ static const char kDefaultIni[] =
     "camera_reset = rightstick\r\n";
 
 /* ---- strings and paths ----------------------------------------------------- */
+#ifndef _WIN32
+/* (POSIX: wchar_t holds UTF-32; paths are UTF-8 bytes as they are) */
+std::string utf8(const std::wstring &w) {
+    std::string s;
+    for (wchar_t wc : w) {
+        uint32_t c = uint32_t(wc);
+        if (c < 0x80) s += char(c);
+        else if (c < 0x800) s += char(0xC0 | (c >> 6)), s += char(0x80 | (c & 0x3F));
+        else if (c < 0x10000) s += char(0xE0 | (c >> 12)), s += char(0x80 | ((c >> 6) & 0x3F)), s += char(0x80 | (c & 0x3F));
+        else
+            s += char(0xF0 | (c >> 18)), s += char(0x80 | ((c >> 12) & 0x3F)), s += char(0x80 | ((c >> 6) & 0x3F)),
+                s += char(0x80 | (c & 0x3F));
+    }
+    return s;
+}
+
+std::wstring wide(const std::string &s) {
+    std::wstring w;
+    for (size_t i = 0; i < s.size();) {
+        const unsigned char b = (unsigned char) s[i];
+        uint32_t c = b;
+        size_t n = b < 0x80 ? 1 : (b >> 5) == 6 ? 2 : (b >> 4) == 14 ? 3 : (b >> 3) == 30 ? 4 : 1;
+        if (n > 1 && i + n <= s.size()) {
+            c = b & (0x7F >> n);
+            for (size_t k = 1; k < n; k++) c = (c << 6) | ((unsigned char) s[i + k] & 0x3F);
+        } else {
+            n = 1;
+        }
+        w += wchar_t(c);
+        i += n;
+    }
+    return w;
+}
+
+std::string exeDir() {
+    return "./";   /* (the Android build sets the folder itself: live_android.cpp) */
+}
+#else
 std::string utf8(const std::wstring &w) {
     if (w.empty()) return std::string();
     int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), int(w.size()), nullptr, 0, nullptr, nullptr);
@@ -305,6 +347,7 @@ std::string exeDir() {
     size_t slash = buf.find_last_of(L"\\/");
     return utf8(slash == std::wstring::npos ? std::wstring(L".\\") : buf.substr(0, slash + 1));
 }
+#endif
 
 static bool isAbsolute(const std::string &p) {
     return (p.size() >= 2 && p[1] == ':') || (!p.empty() && (p[0] == '\\' || p[0] == '/'));
@@ -995,11 +1038,17 @@ std::string romCheck(const std::string &path) {
     const std::string want =
         "This port runs only Blast Corps (USA) (Rev 1), also known as v1.1 (SHA-1 " + std::string(kSupportedSha1) +
         " as .z64; .v64 and .n64 files of it work too).";
+#ifdef _WIN32
     WIN32_FILE_ATTRIBUTE_DATA fa;
     if (!GetFileAttributesExW(wide(path).c_str(), GetFileExInfoStandard, &fa))
         return "Can't find the ROM file\n" + path;
     if (fa.nFileSizeHigh != 0 || fa.nFileSizeLow > 0x4000000u)
         return path + "\nis too big to be an N64 ROM.\n\n" + want;
+#else
+    struct stat st;
+    if (stat(path.c_str(), &st) != 0) return "Can't find the ROM file\n" + path;
+    if (st.st_size > 0x4000000) return path + "\nis too big to be an N64 ROM.\n\n" + want;
+#endif
     unsigned size = 0;
     uint8_t *p = static_cast<uint8_t *>(host_read_file(path.c_str(), &size));
     if (p == nullptr) return "Can't read the ROM file\n" + path;
@@ -1059,6 +1108,9 @@ std::string romCheck(const std::string &path) {
 }
 
 std::string romDialog() {
+#ifndef _WIN32
+    return std::string();   /* (no file dialog: the Android build looks in the app's folder, live_android.cpp) */
+#else
     std::wstring buf(32768, L'\0');
     OPENFILENAMEW ofn = {};
     ofn.lStructSize = sizeof ofn;
@@ -1074,6 +1126,7 @@ std::string romDialog() {
     }
     buf.resize(wcslen(buf.c_str()));
     return utf8(buf);
+#endif
 }
 
 }  // namespace live

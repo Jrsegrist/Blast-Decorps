@@ -21,6 +21,9 @@ driven from WSL.  Around it:
   audit, record layouts, signed-overflow census) and as a second compiler
   whose per-frame traces must equal MSVC's.
 - **The matching ROM build**: unchanged.
+- **Android** (`android/`, stage 1): the same sources as an arm64 APK
+  (NDK clang, RT64 with Vulkan, SDL2), `make -C port -f android/android.mk
+  apk`; see `android/README.md`.  It changes nothing in the Windows build.
 
 ```
 # Windows (x64 Native Tools Command Prompt, or Visual Studio: Open Folder > port/)

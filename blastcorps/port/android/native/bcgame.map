@@ -1,0 +1,8 @@
+/* libbcgame.so exports only its entry (android/loader/bc_loader.c looks it up); everything else is
+ * local, so no symbol can be preempted (the N64 data symbols of gensyms.py linkelf among them) */
+{
+    global:
+        bc_android_main;
+    local:
+        *;
+};

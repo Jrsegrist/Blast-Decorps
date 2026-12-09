@@ -63,6 +63,9 @@ void host_message(const char *text, int error) {
 typedef struct HostCtx {
     uint64_t x19_x28[10], fp, lr, sp, d8_d15[8];
 } HostCtx;
+/* (the offsets fiber_a64.S uses) */
+_Static_assert(__builtin_offsetof(HostCtx, fp) == 80 && __builtin_offsetof(HostCtx, sp) == 96 &&
+               __builtin_offsetof(HostCtx, d8_d15) == 104 && sizeof(HostCtx) == 168, "HostCtx layout");
 void host_ctx_switch(HostCtx *from, const HostCtx *to);   /* fiber_a64.S */
 void host_ctx_start(void);
 

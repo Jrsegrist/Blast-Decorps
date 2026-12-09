@@ -16,6 +16,7 @@
 #include <unistd.h>
 #include "plat_host.h"
 
+void host_log_drain(void);   /* plat_host_posix.c */
 int host_no_msgbox;
 static char g_dir[1024];
 static const char *g_kind = "bc", *g_version = "";
@@ -125,6 +126,7 @@ static void on_signal(int sig, siginfo_t *si, void *ctx) {
     if (g_crashing++) _exit(4);
     snprintf(why, sizeof why, "signal %d (%s) at address %p", sig, strsignal(sig), si ? si->si_addr : NULL);
     report(why, (const ucontext_t *) ctx);
+    host_log_drain();
     if (host_gui && !host_no_msgbox) host_message("Blast Corps stopped with an error. The crash report is in bc.log.", 1);
     _exit(4);
 }
@@ -132,6 +134,7 @@ static void on_signal(int sig, siginfo_t *si, void *ctx) {
 void host_crash_now(const char *why) {
     if (g_crashing++) _exit(4);
     report(why, NULL);
+    host_log_drain();
     if (host_gui && !host_no_msgbox) host_message(why, 1);
     _exit(4);
 }

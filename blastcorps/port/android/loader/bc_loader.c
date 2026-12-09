@@ -181,7 +181,7 @@ int SDL_main(int argc, char **argv) {
     entry = (int (*)(const char *)) dlsym(h, "bc_android_main");
     if (entry == NULL) return fail("The game library has no entry point: %s", dlerror());
     {
-        Dl_info di;
+        Dl_info di = {0};
         if (!dladdr((void *) entry, &di) || (uintptr_t) di.dli_fbase != BC_IMAGE_BASE)
             return fail("The game library was loaded at %p, not 0x%x: it can't run there.",
                         di.dli_fbase, (unsigned) BC_IMAGE_BASE);

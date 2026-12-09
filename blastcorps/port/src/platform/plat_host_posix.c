@@ -166,6 +166,17 @@ int host_env(const char *name) {
     return getenv(name) != NULL;
 }
 
+/* before the process ends: stdout and stderr go through a pipe that the Android loader's thread copies
+ * into bc.log and logcat; give it time to take the last lines (an exit right away would lose the
+ * message that says why) */
+void host_log_drain(void) {
+    fflush(stdout);
+    fflush(stderr);
+#ifdef __ANDROID__
+    usleep(300000);
+#endif
+}
+
 static void trace_flush(void) {
     if (g_trace != NULL && g_trace_len) {
         fwrite(g_trace_buf, 1, g_trace_len, g_trace);
@@ -187,6 +198,7 @@ void host_fatal(const char *fmt, ...) {
 #ifdef __ANDROID__
     __android_log_print(ANDROID_LOG_FATAL, "BlastDecorps", "FATAL: %s", msg);
 #endif
+    host_log_drain();
     if (host_gui) host_message(msg, 1);
     _exit(2);
 }
@@ -305,8 +317,7 @@ void host_exit(int code) {
     trace_flush();
     if (g_trace != NULL) fclose(g_trace);
     g_trace = NULL;
-    fflush(stdout);
-    fflush(stderr);
+    host_log_drain();
     _exit(code);
 }
 

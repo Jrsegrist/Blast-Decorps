@@ -1,0 +1,321 @@
+/* Host services for POSIX (the Android build, port/android/): plat_host.c's counterpart.  Fibers on
+ * aarch64 (fiber_a64.S), logging (stderr, which the Android loader tees into bc.log and logcat),
+ * files, the low memory RT64 reads, the FPU mode.
+ *
+ * Everything the game can be given a host address of must be below 4 GB (N64 memory holds 4-byte
+ * pointers).  The game library is loaded at a fixed address just above N64 memory (0x80800000,
+ * android/loader), so its own code and data are; the fiber stacks and the low memory are therefore
+ * static arrays of the library (in its .bss: no file space).  The C heap is above 4 GB on Android:
+ * only host code keeps heap blocks (the game is never given one), as in the AddressSanitizer build. */
+#include <errno.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
+#include "plat_host.h"
+#include "audio/port_audio.h"
+
+#if !defined(__aarch64__)
+#error "plat_host_posix.c: fibers are written for aarch64 (fiber_a64.S)"
+#endif
+
+int host_verbose;
+int host_gui;
+void *host_gui_window;
+const char *host_log_path;
+HostProf host_prof;
+/* (host_message's box: the Android loader's, through SDL; NULL elsewhere) */
+void (*host_message_box)(const char *text, int error);
+
+static FILE *g_trace;
+static char g_trace_buf[1 << 16];
+static unsigned g_trace_len;
+
+void *host_fopen(const char *path, const char *mode) {
+    return fopen(path, mode);
+}
+
+double host_ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double) t.tv_sec * 1000.0 + (double) t.tv_nsec / 1e6;
+}
+
+void host_message(const char *text, int error) {
+    fprintf(stderr, "message box (%s)%s: %s\n", error ? "error" : "warning",
+            host_no_msgbox ? ", not shown (--no-msgbox)" : "", text);
+    fflush(stderr);
+    if (host_no_msgbox || host_message_box == NULL) return;
+    host_message_box(text, error);
+}
+
+/* ---- fibers ---------------------------------------------------------------------------------------- */
+typedef struct HostCtx {
+    uint64_t x19_x28[10], fp, lr, sp, d8_d15[8];
+} HostCtx;
+void host_ctx_switch(HostCtx *from, const HostCtx *to);   /* fiber_a64.S */
+void host_ctx_start(void);
+
+typedef struct Fiber {
+    HostCtx ctx;
+    void (*fn)(void *);
+    void *arg;
+    int stack;   /* index in g_stacks, -1: the thread's own */
+} Fiber;
+
+/* 1 MB per fiber (as plat_host.c's reservation), below 4 GB with the library */
+#define FIBER_STACK 0x100000
+#define FIBER_STACKS 24
+static unsigned char g_stacks[FIBER_STACKS][FIBER_STACK] __attribute__((aligned(16)));
+static unsigned char g_stack_used[FIBER_STACKS];
+static Fiber g_main;
+static Fiber *g_cur;
+
+static void fiber_entry(void *p) {
+    Fiber *f = (Fiber *) p;
+    int local;
+    if ((uintptr_t) &local >> 32) host_fatal("a fiber stack is above 4 GB (%p)", (void *) &local);
+    host_set_fpu_mode();
+    f->fn(f->arg);
+    host_fatal("fiber function returned");
+}
+
+HostFiber host_fiber_init(void) {
+    g_main.stack = -1;
+    g_cur = &g_main;
+    return &g_main;
+}
+
+HostFiber host_fiber_create(void (*fn)(void *), void *arg) {
+    Fiber *f = (Fiber *) calloc(1, sizeof *f);
+    int i;
+    if (f == NULL) host_fatal("out of memory (fiber)");
+    for (i = 0; i < FIBER_STACKS && g_stack_used[i]; i++) {}
+    if (i == FIBER_STACKS) host_fatal("more than %d fibers", FIBER_STACKS);
+    g_stack_used[i] = 1;
+    f->stack = i;
+    f->fn = fn;
+    f->arg = arg;
+    f->ctx.x19_x28[0] = (uint64_t) (uintptr_t) f;              /* x19: the argument */
+    f->ctx.x19_x28[1] = (uint64_t) (uintptr_t) fiber_entry;    /* x20: the function */
+    f->ctx.lr = (uint64_t) (uintptr_t) host_ctx_start;
+    f->ctx.sp = (uint64_t) (uintptr_t) (g_stacks[i] + FIBER_STACK);
+    return f;
+}
+
+void host_fiber_switch(HostFiber p) {
+    Fiber *f = (Fiber *) p, *from = g_cur;
+    if (f == from) return;
+    g_cur = f;
+    host_ctx_switch(&from->ctx, &f->ctx);
+}
+
+void host_fiber_delete(HostFiber p) {
+    Fiber *f = (Fiber *) p;
+    if (f == NULL || f == g_cur || f == &g_main) return;
+    if (f->stack >= 0) g_stack_used[f->stack] = 0;
+    free(f);
+}
+
+/* the whole game on a stack below 4 GB (plat_host.h host_run_low): the thread's own is above it */
+#define BOOT_STACK 0x800000
+static unsigned char g_boot_stack[BOOT_STACK] __attribute__((aligned(16)));
+static int (*g_boot_fn)(void *);
+static void *g_boot_arg;
+static int g_boot_ret;
+static HostCtx g_boot_ret_ctx, g_boot_ctx;
+
+static void boot_entry(void *p) {
+    (void) p;
+    host_set_fpu_mode();
+    g_boot_ret = g_boot_fn(g_boot_arg);
+    host_ctx_switch(&g_boot_ctx, &g_boot_ret_ctx);
+}
+
+int host_run_low(int (*fn)(void *), void *arg) {
+    g_boot_fn = fn;
+    g_boot_arg = arg;
+    memset(&g_boot_ctx, 0, sizeof g_boot_ctx);
+    g_boot_ctx.x19_x28[0] = 0;
+    g_boot_ctx.x19_x28[1] = (uint64_t) (uintptr_t) boot_entry;
+    g_boot_ctx.lr = (uint64_t) (uintptr_t) host_ctx_start;
+    g_boot_ctx.sp = (uint64_t) (uintptr_t) (g_boot_stack + BOOT_STACK);
+    host_ctx_switch(&g_boot_ret_ctx, &g_boot_ctx);
+    return g_boot_ret;
+}
+
+/* ---- logging, files -------------------------------------------------------------------------------- */
+void host_log(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+}
+
+int host_env(const char *name) {
+    return getenv(name) != NULL;
+}
+
+static void trace_flush(void) {
+    if (g_trace != NULL && g_trace_len) {
+        fwrite(g_trace_buf, 1, g_trace_len, g_trace);
+        fflush(g_trace);
+    }
+    g_trace_len = 0;
+}
+
+void host_fatal(const char *fmt, ...) {
+    va_list ap;
+    static char msg[4096];
+    fflush(stdout);
+    trace_flush();
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof msg, fmt, ap);
+    va_end(ap);
+    fprintf(stderr, "FATAL: %s\n", msg);
+    fflush(stderr);
+#ifdef __ANDROID__
+    __android_log_print(ANDROID_LOG_FATAL, "BlastDecorps", "FATAL: %s", msg);
+#endif
+    if (host_gui) host_message(msg, 1);
+    _exit(2);
+}
+
+int host_trace_open(const char *path) {
+    g_trace = fopen(path, "wb");
+    return g_trace != NULL ? 0 : -1;
+}
+
+/* the same bytes as the Windows builds' (text as stdio's "w" mode writes it there: \n -> \r\n) */
+void host_trace(const char *fmt, ...) {
+    char line[1024];
+    va_list ap;
+    int n, i;
+    if (g_trace == NULL) return;
+    va_start(ap, fmt);
+    n = vsnprintf(line, sizeof line, fmt, ap);
+    va_end(ap);
+    if (n < 0) return;
+    if (n >= (int) sizeof line) n = sizeof line - 1;
+    if (g_trace_len + 2 * (unsigned) n > sizeof g_trace_buf) trace_flush();
+    for (i = 0; i < n; i++) {
+        if (line[i] == '\n') g_trace_buf[g_trace_len++] = '\r';
+        g_trace_buf[g_trace_len++] = line[i];
+    }
+}
+
+void *host_read_file(const char *path, unsigned *size) {
+    FILE *f = fopen(path, "rb");
+    long n;
+    void *p;
+    if (f == NULL) return NULL;
+    fseek(f, 0, SEEK_END);
+    n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    p = malloc(n > 0 ? (size_t) n : 1);
+    if (p == NULL || (n > 0 && fread(p, 1, (size_t) n, f) != (size_t) n)) {
+        fclose(f);
+        free(p);
+        return NULL;
+    }
+    fclose(f);
+    if (size) *size = (unsigned) n;
+    return p;
+}
+
+int host_write_file(const char *path, const void *data, unsigned size) {
+    FILE *f = fopen(path, "wb");
+    if (f == NULL) return -1;
+    if (fwrite(data, 1, size, f) != size) {
+        fclose(f);
+        return -1;
+    }
+    return fclose(f);
+}
+
+void *host_realloc(void *p, unsigned size) {
+    void *q = realloc(p, size);
+    if (q == NULL) host_fatal("out of memory");
+    return q;
+}
+
+/* --sync's and --calls's function-entry hooks: MSVC x64 only */
+int host_entry_hook(unsigned fn) {
+    (void) fn;
+    return -1;
+}
+
+/* ---- host memory RT64 reads through its extended RDRAM addresses (plat_host.h) ----
+ * Between RDRAM's end and 4 GB: a static array of the library, which is loaded there. */
+#define LOW_SIZE 0x100000u
+unsigned host_low_test;
+static unsigned char g_low[LOW_SIZE] __attribute__((aligned(16)));
+static unsigned g_low_used, g_low_fails;
+
+int host_low_reserve(void) {
+    uintptr_t a = (uintptr_t) g_low;
+    return a >= 0x80800000u && a + LOW_SIZE <= ((uintptr_t) 1 << 32) ? 0 : -1;
+}
+
+void *host_low_alloc(unsigned size, const char *who) {
+    unsigned char *p;
+    size = (size + 15) & ~15u;
+    if (host_low_reserve() != 0 || size > LOW_SIZE - g_low_used) {
+        if (g_low_fails++ == 0)
+            host_log("live: no host memory below 4 GB for %s (%u bytes; %s): logged once\n", who, size,
+                     host_low_reserve() != 0 ? "the library is not where it belongs" : "the reservation is full");
+        return NULL;
+    }
+    p = g_low + g_low_used;
+    g_low_used += size;
+    return p;
+}
+
+void host_low_summary(void) {
+    host_log("live: low memory: %u KB at 0x%08llX (the library's own), %u KB used, %u requests refused\n",
+             LOW_SIZE / 1024, (unsigned long long) (uintptr_t) g_low, g_low_used / 1024, g_low_fails);
+}
+
+void host_set_fpu_mode(void) {
+    /* FPCR.FZ (bit 24): denormal results (and inputs) flushed to zero, like the VR4300's FPCSR FS (and
+     * MXCSR FTZ on x64; aarch64 has no output-only flush).  Rounding: nearest (default), as FPCSR RM_RN. */
+    uint64_t fpcr;
+    __asm__ volatile("mrs %0, fpcr" : "=r"(fpcr));
+    fpcr |= (uint64_t) 1 << 24;
+    __asm__ volatile("msr fpcr, %0" : : "r"(fpcr));
+}
+
+void (*host_exit_hook)(void);
+
+void host_exit(int code) {
+    void (*hook)(void) = host_exit_hook;
+    host_exit_hook = NULL;
+    if (hook != NULL) hook();
+    port_audio_close();
+    trace_flush();
+    if (g_trace != NULL) fclose(g_trace);
+    g_trace = NULL;
+    fflush(stdout);
+    fflush(stderr);
+    _exit(code);
+}
+
+/* --watch: Windows only (it single-steps through a vectored exception handler) */
+int host_watch_set(const char *s) {
+    fprintf(stderr, "watch: --watch %s is not supported in this build\n", s);
+    return -1;
+}
+
+void host_watch_frame(unsigned frame) {
+    (void) frame;
+}
+
+void host_trace_flush_raw(void) {
+    trace_flush();
+}

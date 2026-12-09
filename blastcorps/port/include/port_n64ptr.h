@@ -29,7 +29,12 @@
  */
 #ifndef PORT_N64PTR_H
 #define PORT_N64PTR_H
-#if defined(__x86_64__) || defined(_M_X64)
+/* (aarch64: the Android build, port/android/, with the NDK's clang: r30's
+ * clang 21 lays __ptr32 __uptr out as 4 bytes and zero-extends it there; an
+ * older clang ignores it silently, which layout_check.c's asserts catch.
+ * Code addresses (N64FN) are below 4 GB there too: the game library is
+ * loaded at a fixed low address, port/android/README.md) */
+#if defined(__x86_64__) || defined(_M_X64) || (defined(__aarch64__) && defined(__clang__))
 #define PORT_N64PTR_64 1
 #define N64P __ptr32 __uptr
 #define N64FN(T) unsigned int

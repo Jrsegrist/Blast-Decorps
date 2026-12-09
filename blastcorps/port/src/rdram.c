@@ -1,4 +1,9 @@
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <errno.h>
+#include <sys/mman.h>
+#endif
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,10 +33,12 @@ static int fail(const char *fmt, ...) {
 
 /* fopen for a UTF-8 path (bc.exe's paths), else the ANSI code page */
 static FILE *open_path(const char *path, const char *mode) {
+#ifdef _WIN32
     wchar_t wp[4096], wm[8];
     if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wp, 4096) > 0 &&
         MultiByteToWideChar(CP_UTF8, 0, mode, -1, wm, 8) > 0)
         return _wfopen(wp, wm);
+#endif
     return fopen(path, mode);
 }
 
@@ -67,7 +74,22 @@ __declspec(dllimport) extern unsigned char bc_rdram[];
 #endif
 
 int rdram_map(void) {
-#ifdef BC_ASAN
+#ifndef _WIN32
+    /* POSIX (the Android build): an anonymous mapping exactly there, never over another mapping
+     * (MAP_FIXED_NOREPLACE: the kernel refuses when the range is in use; a kernel older than 4.17
+     * takes the flag as a hint and maps elsewhere, which is refused here too) */
+#ifndef MAP_FIXED_NOREPLACE
+#define MAP_FIXED_NOREPLACE 0x100000
+#endif
+    void *p = mmap((void *) (uintptr_t) RDRAM_BASE, RDRAM_SIZE, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+    if (p != (void *) (uintptr_t) RDRAM_BASE) {
+        int err = p == MAP_FAILED ? errno : 0;
+        if (p != MAP_FAILED) munmap(p, RDRAM_SIZE);
+        return fail("N64 memory can't be mapped at 0x%08X (%s): the address range is in use",
+                    RDRAM_BASE, p == MAP_FAILED ? strerror(err) : "the kernel put it elsewhere");
+    }
+#elif defined(BC_ASAN)
     /* the DLL's one section starts at 0x80000000 and covers the 8 MB (the
      * array itself follows a few bytes of the linker's own data): writable
      * and zero, as VirtualAlloc's would be */
@@ -84,6 +106,7 @@ int rdram_map(void) {
     void *p = VirtualAlloc((void *) (uintptr_t) RDRAM_BASE, RDRAM_SIZE, MEM_RESERVE | MEM_COMMIT,
                            PAGE_READWRITE);
 #endif
+#ifdef _WIN32
     if (p != (void *) (uintptr_t) RDRAM_BASE) {
         MEMORY_BASIC_INFORMATION mbi;
         unsigned long err = GetLastError();
@@ -93,6 +116,7 @@ int rdram_map(void) {
         return fail("VirtualAlloc(0x%08X) failed (got %p, error %lu); is the exe linked with "
                     "--large-address-aware?", RDRAM_BASE, p, err);
     }
+#endif
 #if UINTPTR_MAX > 0xFFFFFFFFu
     /* 64-bit: N64 memory holds 4-byte pointers (N64P), so every host address
      * the game can store there must be below 4 GB: the exe (fixed base, no
@@ -101,13 +125,19 @@ int rdram_map(void) {
         void *heap = malloc(64);
         int local;
         uintptr_t top = (uintptr_t) 1 << 32;
-#ifdef BC_ASAN
-        /* AddressSanitizer's allocator lives above 4 GB.  Only the port's host
-         * code keeps heap blocks (the game C has no heap and is given none), so
-         * the ASan build allows it; a heap address that did reach N64 memory
-         * would be cut to 4 bytes and fault at once */
+#if defined(BC_ASAN) || !defined(_WIN32)
+        /* AddressSanitizer's allocator lives above 4 GB, and so does Android's.
+         * Only the port's host code keeps heap blocks (the game C has no heap
+         * and is given none), so these builds allow it; a heap address that did
+         * reach N64 memory would be cut to 4 bytes and fault at once */
         if ((uintptr_t) heap >= top) {
-            fprintf(stderr, "rdram: AddressSanitizer build: heap above 4 GB (%p)\n", heap);
+            fprintf(stderr, "rdram: %s: heap above 4 GB (%p)\n",
+#ifdef BC_ASAN
+                    "AddressSanitizer build",
+#else
+                    "POSIX build",
+#endif
+                    heap);
             free(heap);
             heap = NULL;
         }

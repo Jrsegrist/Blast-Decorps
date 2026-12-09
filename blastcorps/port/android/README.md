@@ -120,3 +120,18 @@ the NDK's clang for aarch64; `layout_check.c` and the game's
 Android version, SoC, page size), the reservation, and once RT64 is up the
 Vulkan device, driver and API version and the features RT64 uses that the
 device lacks.
+
+## Open (stage 1)
+
+- Nothing has run on a device: the low loading (is 0x80000000 up to the
+  library's end free in an app process?), RT64 on the GPU, SDL's input and
+  audio are all first tried on the user's device.
+- The app going to the background: SDL recreates the window's surface and
+  RT64 keeps the old one; not handled (`docs/android.md` says to avoid it).
+- The aarch64 game code has no per-frame trace comparison with the Windows
+  build yet (no aarch64 runner here). Known places where aarch64 can differ
+  from x86-64: FPCR.FZ also flushes denormal inputs; float-to-int
+  conversions of out-of-range values saturate on aarch64 (x86 gives
+  0x80000000).
+- No touch controls (the target has built-in controls); the second screen of
+  dual-screen devices is unused.

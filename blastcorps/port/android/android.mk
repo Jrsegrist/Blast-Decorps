@@ -99,39 +99,53 @@ $(A)/le/%: $(GEN)/le/% tools/long32.py
 	cp $< $@
 	$(PYTHON) tools/long32.py $@
 
-AG_DEPS := include/port_ultratypes.h include/port_n64ptr.h $(A)/ulinc.stamp android/android.mk
+AG_DEPS := include/port_ultratypes.h include/port_n64ptr.h $(A)/ulinc.stamp android/android.mk \
+	tools/llcvta64.py tools/llptr32a64.py
+# The game C (everything with N64 pointers) goes through two IR passes (tools/test_lla64.py tests them):
+#   tools/llcvta64.py on the front end's IR: float-to-integer conversions get x86-64's results (an
+#     out-of-range (s16) wraps, as on the N64 and Windows, instead of aarch64's unextended value)
+#   tools/llptr32a64.py on the optimised IR: each load and store through an N64P gets an explicit
+#     64-bit address (NDK r30's aarch64 back end turns a narrow store through a `__ptr32 __uptr`
+#     pointer into a 32-bit one)
+# then code is generated without further IR optimisation.  $(call cca_ir,FLAGS): $< -> $@
+cca_ir = $(CCA) $(1) -Xclang -disable-llvm-passes -S -emit-llvm -o $@.0.ll $< && \
+	$(PYTHON) tools/llcvta64.py $@.0.ll $@.1.ll && \
+	$(CCA) $(1) -Wno-unused-command-line-argument -S -emit-llvm -o $@.2.ll $@.1.ll && \
+	$(PYTHON) tools/llptr32a64.py $@.2.ll $@.3.ll && \
+	$(CCA) $(1) -Wno-unused-command-line-argument -Xclang -disable-llvm-optzns -c -o $@ $@.3.ll && \
+	rm -f $@.0.ll $@.1.ll $@.2.ll $@.3.ll
 $(A)/game/hd/%.o: $(GAME_SRC)/%.c $(AG_DEPS)
 	@mkdir -p $(@D)
-	$(CCA) $(AG_CFLAGS) -c -o $@ $<
+	$(call cca_ir,$(AG_CFLAGS))
 $(HL_CLOCK_CALLERS:%=$(A)/game/hd/%.o): AG_CFLAGS += -fno-inline
 $(A)/game/fe/%.o: $(FE_SRC)/%.c $(AG_DEPS)
 	@mkdir -p $(@D)
-	$(CCA) $(AG_CFLAGS) -c -o $@ $<
+	$(call cca_ir,$(AG_CFLAGS))
 $(A)/game/ul/%.o: $(A)/ulsrc/%.c $(AG_DEPS)
 	@mkdir -p $(@D)
-	$(CCA) $(AG_UL_CFLAGS) -c -o $@ $<
+	$(call cca_ir,$(AG_UL_CFLAGS))
 $(A)/game/ul/ul_sinf.o: $(A)/le/sinf.c $(AG_DEPS)
 	@mkdir -p $(@D)
-	$(CCA) $(AG_UL_CFLAGS) -I$(UL_DIR)/src/gu -c -o $@ $<
+	$(call cca_ir,$(AG_UL_CFLAGS) -I$(UL_DIR)/src/gu)
 $(A)/game/ul/ul_cosf.o: $(A)/le/cosf.c $(AG_DEPS)
 	@mkdir -p $(@D)
-	$(CCA) $(AG_UL_CFLAGS) -I$(UL_DIR)/src/gu -c -o $@ $<
+	$(call cca_ir,$(AG_UL_CFLAGS) -I$(UL_DIR)/src/gu)
 $(A)/game/ul/ul_xldtob.o: $(A)/le/xldtob.c $(AG_DEPS)
 	@mkdir -p $(@D)
-	$(CCA) $(AG_UL_CFLAGS) -c -o $@ $<
+	$(call cca_ir,$(AG_UL_CFLAGS))
 $(A)/game/ul/ul_xprintf.o: $(A)/le/xprintf.c $(AG_DEPS)
 	@mkdir -p $(@D)
-	$(CCA) $(AG_UL_CFLAGS) -c -o $@ $<
+	$(call cca_ir,$(AG_UL_CFLAGS))
 $(A)/game/ulfe/%.o: $(A)/ulsrc/%.c $(A)/le/PRinternal/controller.h $(AG_DEPS)
 	@mkdir -p $(@D)
-	$(CCA) -I$(A)/le $(AG_UL_CFLAGS) -c -o $@ $<
+	$(call cca_ir,-I$(A)/le $(AG_UL_CFLAGS))
 $(A)/game/ulfe/ul_pfsallocatefile.o: $(A)/le/pfsallocatefile.c $(A)/le/PRinternal/controller.h $(AG_DEPS)
 	@mkdir -p $(@D)
-	$(CCA) -I$(A)/le $(AG_UL_CFLAGS) -c -o $@ $<
+	$(call cca_ir,-I$(A)/le $(AG_UL_CFLAGS))
 $(A)/game/plat/%.o: src/platform/%.c src/platform/plat.h src/platform/plat_host.h src/platform/port_dma.h \
 		src/audio/port_audio.h $(AG_DEPS)
 	@mkdir -p $(@D)
-	$(CCA) $(AG_PLAT_CFLAGS) -c -o $@ $<
+	$(call cca_ir,$(AG_PLAT_CFLAGS))
 
 # pinning (tools/elfpin.py: coffpin.py for ELF), from port/inputs (no NM build needed)
 $(A)/pin/%.o $(A)/pin/%.rec: $(A)/game/%.o inputs/addrs.txt tools/elfpin.py
@@ -149,6 +163,7 @@ ptrcheck-a64: $(A)/ulinc.stamp $(A)/le/PRinternal/controller.h $(AP_LE)
 	@mkdir -p $(A)/checks
 	@rc=0; \
 	$(PYTHON) tools/test_ptrcheck64.py $(CCA) -fms-extensions -std=gnu89 || rc=1; \
+	$(PYTHON) tools/test_lla64.py $(CCA) || rc=1; \
 	$(PYTHON) tools/ptrcheck64.py inputs/addrs.txt $(P64_ALLOW) $(A)/checks/ptrcheck_le.txt -- \
 		$(CCA) $(AG_UL_CFLAGS) -I$(UL_DIR)/src/gu -w -- $(AP_LE) || rc=1; \
 	$(PYTHON) tools/ptrcheck64.py inputs/addrs.txt $(P64_ALLOW) $(A)/checks/ptrcheck_game.txt -- \
@@ -300,5 +315,28 @@ checks: ptrcheck-a64 apk
 		$(READELF) $(APKD)/lib/libbcgame.so $(APKD)/lib/libmain.so \
 		$(APKD)/lib/libSDL2.so -- $(APKD)/$(APK_NAME)
 
+# ---- the aarch64 game on this machine: a static bc_headless under qemu-aarch64 --------------------
+# The same pinned game objects and host layer as libbcgame.so (no src/live), a static executable
+# (bionic's libc.a); tools/tracecmp.py runs it (android/tools/a64run.sh: qemu-aarch64-static, a local test
+# tool, QEMU=...) against the Windows bc_headless.exe over the attract demos and every level, as the
+# clang check does.  TRACE_A64_ARGS: e.g. --levels 0-9 --attract 2000
+AHL := $(A)/headless
+AHL_OBJS := $(AG_PINNED) $(filter-out $(A)/host/plat/plat_host_posix.o,$(AH_OBJS)) $(AHL)/plat_host_posix.o \
+	$(AHL)/headless_a64.o $(AT_OBJS)
+$(AHL)/plat_host_posix.o: src/platform/plat_host_posix.c $(AH_DEPS)
+	@mkdir -p $(@D)
+	$(CCA) $(AH_CFLAGS) -DBC_NO_LOGCAT -c -o $@ $<
+$(AHL)/headless_a64.o: android/headless_a64.c src/platform/plat_host.h
+	@mkdir -p $(@D)
+	$(CCA) $(AH_CFLAGS) -c -o $@ $<
+$(AHL)/bc_headless: $(AHL_OBJS) $(A)/link/n64syms.ld
+	@# (ultralib's sprintf, as in libbcgame.so and the Windows exes, over libc.a's, which comes with its stdio)
+	$(CCA) -static -o $@ $(AHL_OBJS) $(A)/link/n64syms.ld -lm -Wl,--allow-multiple-definition -Wl,-Map=$@.map
+headless-a64: $(AHL)/bc_headless
+trace-a64: headless-a64
+	$(MAKE) msvc MSVC_TARGETS=bc_headless
+	A64_EXE=$(AHL)/bc_headless $(PYTHON) tools/tracecmp.py android/tools/a64run.sh '$(MSVC_B)/bc_headless.exe' \
+		'$(ROM_ARG)' data/levels_input.txt $(A)/trace-a64 --jobs $(LEVEL_JOBS) $(TRACE_A64_ARGS)
+
 FORCE:
-.PHONY: apk game native game-objs checks ptrcheck-a64 FORCE
+.PHONY: apk game native game-objs checks ptrcheck-a64 headless-a64 trace-a64 FORCE

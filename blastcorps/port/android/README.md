@@ -12,6 +12,7 @@ Players: `docs/android.md`.
 make -C port -f android/android.mk apk       # BlastDecorps-<hash>-debug.apk -> APK_OUT
 make -C port -f android/android.mk checks    # + ptrcheck-a64 and libcheck.py (no device needed)
 make -C port -f android/android.mk game-objs # only the pinned game objects
+make -C port -f android/android.mk trace-a64 # the aarch64 game vs the Windows build (qemu, below)
 ```
 
 Needs, in WSL (no root): the Android SDK at `ANDROID_HOME` (default
@@ -102,13 +103,33 @@ Android puts wherever it likes (high). The fix, as narrow as it could be:
 | VirtualAlloc, fixed-base exe | mmap, a library | `rdram.c`, the loader |
 | COFF pinning | ELF | `elfpin.py`, `gensyms.py linkelf` |
 | clang assumes 16-byte alignment of N64 arrays (x86 `movaps` faults) | aarch64 loads/stores of any width work unaligned | nothing (no `llalign64.py` pass) |
+| a byte or halfword store through an N64P is one | NDK r30's back end makes a store of an `int` value through a `__ptr32 __uptr` pointer 32 bits wide (the IR is right): `*gContactsEnd++ = value` cleared the next byte | `tools/llptr32a64.py` on the optimised IR: such loads and stores get a plain 64-bit address |
+| out-of-range float-to-int conversions wrap (`cvttsd2si`, then the low bits; the N64 too) | `fcvtzs` saturates, and an `(s16)` result isn't sign-extended: `cont_stick_to_steer`'s stick angle stayed 41421 instead of -24115 | `tools/llcvta64.py` on the front end's IR: x86-64's results |
 | `--sync`/`--calls` entry hooks (x64 code patching), `--watch`, minidumps | | not on Android (`crash_posix.c`: signal handler, frame-pointer backtrace) |
 | `src/live`: windows.h, QPC, DXGI, file dialogs, PrintWindow | | `live_os.h` stand-ins, `#ifdef _WIN32` |
 
 `make -C port -f android/android.mk ptrcheck-a64` runs the pointer-width
 audit and the record-layout comparison (`ptrcheck64.py`, `layout64.py`) with
-the NDK's clang for aarch64; `layout_check.c` and the game's
-`STATIC_ASSERT_SIZE`s check the records at compile time.
+the NDK's clang for aarch64, and `tools/test_lla64.py` (the two IR passes on a
+small module; it also says whether the compiler alone still needs them);
+`layout_check.c` and the game's `STATIC_ASSERT_SIZE`s check the records at
+compile time.
+
+## The aarch64 game against the Windows build: trace-a64
+
+`make -C port -f android/android.mk trace-a64` links the pinned game objects
+and the POSIX host layer (no `src/live`, no logcat: `BC_NO_LOGCAT`) into a
+static `bc_headless` for aarch64 (`$AB/build/headless`, `headless_a64.c`:
+`main` on the low stack), builds the Windows `bc_headless.exe` (`make msvc`)
+and runs `tools/tracecmp.py` on the two: the clang check's 61 runs (the
+attract demos, 4000 frames, and every level, 1900 frames), per-frame traces
+compared. The aarch64 one runs under `qemu-aarch64-static`
+(`android/tools/a64run.sh`; `QEMU=` its path, default
+`~/bcandroid/qemu/usr/bin/qemu-aarch64-static`), a local test tool from
+Ubuntu's `qemu-user-static` package, unpacked without installing
+(`dpkg-deb -x`), never in the repository or the APK. `TRACE_A64_ARGS`: e.g.
+`--levels 0-9 --attract 2000`. ultralib's `sprintf` overrides libc.a's
+(`--allow-multiple-definition`), as in `libbcgame.so`.
 
 ## On the device
 
@@ -128,10 +149,11 @@ device lacks.
   audio are all first tried on the user's device.
 - The app going to the background: SDL recreates the window's surface and
   RT64 keeps the old one; not handled (`docs/android.md` says to avoid it).
-- The aarch64 game code has no per-frame trace comparison with the Windows
-  build yet (no aarch64 runner here). Known places where aarch64 can differ
-  from x86-64: FPCR.FZ also flushes denormal inputs; float-to-int
-  conversions of out-of-range values saturate on aarch64 (x86 gives
-  0x80000000).
+- trace-a64 covers the game code under qemu, not the device's CPU (the same
+  architecture, so the same results unless qemu is wrong), nor RT64, SDL or
+  the device's timing. Still different from x86-64: FPCR.FZ also flushes
+  denormal inputs (no run shows it: level 58 is the same with FZ off); the
+  host C (`src/platform`, `src/load`, `src/audio`) has no conversion pass;
+  `fptoui` to 64 bits is left as it is.
 - No touch controls (the target has built-in controls); the second screen of
   dual-screen devices is unused.

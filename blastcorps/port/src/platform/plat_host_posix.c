@@ -15,7 +15,9 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
-#ifdef __ANDROID__
+/* (BC_NO_LOGCAT: the static test build, android.mk headless-a64, run under qemu: no liblog, no tee) */
+#if defined(__ANDROID__) && !defined(BC_NO_LOGCAT)
+#define BC_LOGCAT 1
 #include <android/log.h>
 #endif
 #include "plat_host.h"
@@ -200,7 +202,7 @@ int host_env(const char *name) {
 void host_log_drain(void) {
     fflush(stdout);
     fflush(stderr);
-#ifdef __ANDROID__
+#ifdef BC_LOGCAT
     usleep(300000);
 #endif
 }
@@ -223,7 +225,7 @@ void host_fatal(const char *fmt, ...) {
     va_end(ap);
     fprintf(stderr, "FATAL: %s\n", msg);
     fflush(stderr);
-#ifdef __ANDROID__
+#ifdef BC_LOGCAT
     __android_log_print(ANDROID_LOG_FATAL, "BlastDecorps", "FATAL: %s", msg);
 #endif
     host_log_drain();

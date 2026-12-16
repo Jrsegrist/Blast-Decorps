@@ -59,6 +59,11 @@ void logDevice() {
              c.geometryShader, c.descriptorIndexing, c.scalarBlockLayout, c.bufferDeviceAddress,
              c.samplerMirrorClampToEdge, c.sampleLocations, c.resolveModes, c.presentWait, c.displayTiming,
              c.raytracing, (unsigned long long) c.maxTextureSize);
+    /* (plume makes the swap chain itself at the first picture; without a format it never can) */
+    const auto *sc = static_cast<plume::VulkanSwapChain *>(g_app->swapChain.get());
+    if (sc == nullptr || sc->pickedSurfaceFormat.format == VK_FORMAT_UNDEFINED)
+        host_fatal("The game's window can't be drawn to with Vulkan: the device offers no picture format that the "
+                   "renderer (RT64) can use. bc.log lists what it offers.");
     if (!c.descriptorIndexing || !c.scalarBlockLayout || !c.samplerMirrorClampToEdge)
         host_log("live: NOTE: the device lacks a feature RT64 uses when it can (descriptor indexing, scalar block "
                  "layout or sampler mirror clamp to edge): RT64 takes its slower or simpler path\n");

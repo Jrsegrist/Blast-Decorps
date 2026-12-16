@@ -27,6 +27,9 @@ set(BC_RT64_PATCH_NAMES
 # The Android build (port/android/android.mk) applies these after the ones above
 # (the Windows build doesn't, so its RT64 tree and stamp stay as they are):
 #   0009  Android (Vulkan, a host DXC and file_to_c, no file dialogs, no X11)
+#   0010  presenting on Android: an R8G8B8A8 swap chain (BGRA isn't offered), the
+#         game thread asleep while RT64's queues are full, and the log of it all
 set(BC_RT64_ANDROID_PATCH_NAMES
     0009-android.patch
+    0010-android-present.patch
 )

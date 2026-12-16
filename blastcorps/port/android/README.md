@@ -5,7 +5,7 @@ An APK of the port for Android 10+ (minSdk 29, targetSdk 36) on 64-bit ARM
 Android 16). The game logic, platform layer and renderer are the Windows
 build's (bc.exe): the same game C, `src/platform`, `src/load`, `src/audio`
 and `src/live` with RT64, here with Vulkan only. Stage 1: it builds, and is
-meant to reach the title screen; nothing of it has run on a device yet.
+meant to reach the title screen (device tests: Open, below).
 Players: `docs/android.md`.
 
 ```
@@ -29,8 +29,8 @@ build): no NON_MATCHING build, IDO or ROM is needed.
 Third-party code (fetched into `AB`, none in the repository or the APK
 beyond the compiled libraries): SDL2 2.32.10 (zlib licence; source release,
 SHA-256 in android.mk; its Java glue `org.libsdl.app` goes into the APK),
-RT64 at the Windows build's pin with patches 0003-0008 and the Android one,
-0009 (`cmake/rt64_pin.cmake`, `BC_RT64_ANDROID_PATCH_NAMES`), and RT64's
+RT64 at the Windows build's pin with patches 0003-0008 and the Android ones,
+0009 and 0010 (`cmake/rt64_pin.cmake`, `BC_RT64_ANDROID_PATCH_NAMES`), and RT64's
 submodules (its `dxc-bin` too: `dxc-linux` compiles RT64's shaders to SPIR-V
 on the build machine; nothing of DXC is in the APK). zstd's dictionary
 builder is left out of the Android build (it needs `qsort_r`, which bionic has
@@ -165,11 +165,24 @@ Android version, SoC, page size), the reservation, and once RT64 is up the
 Vulkan device, driver and API version and the features RT64 uses that the
 device lacks.
 
+### Reading bc.log: the picture and the speed
+
+Patch 0010 logs the presentation: `Vulkan surface ...` (what the window offers:
+formats, colour spaces, present modes, composite alpha, transform; then
+`chosen`), `Vulkan swap chain N made` (the first ten, then every 100th: one per
+picture means presenting fails), `Vulkan acquire` / `Vulkan present` (the first
+five results and every change; 0 is success, 1000001003 suboptimal, i.e. the
+system turns the picture, negative an error). `RT64 time:` splits the time of
+the game thread (per display list), the render thread (per workload) and the
+present thread (per picture) into waits and the thread's own work, the first
+six one by one and then every 10 s. Android's Vulkan loader offers no BGRA
+format, which RT64 asks for on the other systems: the second device test was
+black for that reason.
+
 ## Open (stage 1)
 
-- Nothing has run on a device: the low loading (is 0x80000000 up to the
-  library's end free in an app process?), RT64 on the GPU, SDL's input and
-  audio are all first tried on the user's device.
+- On the Retroid Pocket Duo the game runs (low loading, Vulkan device, sound,
+  controller); a picture with patch 0010 and its speed are still to be seen.
 - The app going to the background: SDL recreates the window's surface and
   RT64 keeps the old one; not handled (`docs/android.md` says to avoid it).
 - trace-a64 covers the game code under qemu, not the device's CPU (the same

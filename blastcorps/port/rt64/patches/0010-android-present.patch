@@ -1,0 +1,700 @@
+RT64 port patch 0010: presenting on Android, and where the time goes (Blast Corps port; MIT, as RT64).
+
+Applied to the Android build's tree only (cmake/rt64_pin.cmake, BC_RT64_ANDROID_PATCH_NAMES), after 0009.
+- The swap chain and the pipelines that draw to it are R8G8B8A8_UNORM. RT64 asks for B8G8R8A8_UNORM, which
+  Android's Vulkan loader never offers (frameworks/native/vulkan/libvulkan/swapchain.cpp,
+  GetPhysicalDeviceSurfaceFormatsKHR; R8G8B8A8_UNORM with the sRGB colour space is always there). Both are
+  UNORM and drawn to as attachments, so the colours are the same: no swizzle, no second gamma.
+- plume: no swap chain without a chosen format (Android's vkCreateSwapchainKHR makes one for
+  VK_FORMAT_UNDEFINED); the format's sRGB colour space wherever it is in the list; host memory that isn't
+  coherent is invalidated before the CPU reads it and flushed after it wrote it.
+- The game thread sleeps when RT64's queues are full, instead of looping around the queue's mutex.
+- The log: what the surface offers and what was chosen, every swap chain made (the first ten, then every
+  100th), the first acquire and present results and every change of result, and each thread's time per
+  picture split into waits and its own work (common/rt64_stage_log.h).
+
+--- /dev/null
++++ b/src/common/rt64_stage_log.h
+@@ -0,0 +1,150 @@
++//
++// RT64
++//
++// (port patch 0010, Android only) Where RT64's threads spend their time, into stderr (the app's bc.log):
++// the game thread per display list, the workload (render) thread per workload and the present thread per
++// picture. Each thread adds to its own log; the first few turns are printed one by one, then the averages
++// and worst times of every 10 seconds. What is left over ("rest") is the thread's own work.
++
++#pragma once
++
++#include <chrono>
++#include <cstdio>
++
++namespace RT64 {
++    struct StageLog {
++        enum Stage {
++            GpuFence,       // waiting for the GPU to finish what this thread gave it (RenderWorker::wait)
++            Idle,           // nothing to do: waiting for the thread before
++            ShaderWait,     // waiting for the ubershader pipelines
++            UploadWait,     // waiting for texture and buffer upload threads
++            CopyToRAM,      // copying the native framebuffers to the N64's memory
++            QueueFull,      // game thread: waiting for the render thread to free a workload
++            PresentIdWait,  // render thread: waiting for the present thread to draw the picture before
++            WorkloadWait,   // present thread: waiting for the render thread
++            RefreshQuery,   // present thread: asking for the display's refresh rate
++            Recreate,       // present thread: making the swap chain (again)
++            Acquire,        // present thread: vkAcquireNextImageKHR
++            PresentCall,    // present thread: vkQueuePresentKHR
++            StageCount
++        };
++
++        typedef std::chrono::steady_clock Clock;
++
++        const char *title;
++        double cur[StageCount] = {};
++        double sum[StageCount] = {};
++        double worst[StageCount] = {};
++        double totalSum = 0.0;
++        double totalWorst = 0.0;
++        unsigned turns = 0;
++        unsigned turnsPrinted = 0;
++        Clock::time_point turnStart = Clock::now();
++        Clock::time_point windowStart = Clock::now();
++
++        explicit StageLog(const char *title) : title(title) { }
++
++        static double ms(Clock::time_point from, Clock::time_point to) {
++            return std::chrono::duration<double, std::milli>(to - from).count();
++        }
++
++        static const char *name(int stage) {
++            static const char *const names[StageCount] = {
++                "GPU fence", "idle", "shader wait", "upload wait", "copy to RAM", "queue full", "wait for present thread",
++                "wait for render thread", "refresh query", "swap chain creation", "acquire", "present"
++            };
++            return names[stage];
++        }
++
++        void begin() {
++            turnStart = Clock::now();
++        }
++
++        // The end of a display list, workload or picture. The next turn starts here (or at begin()).
++        void end() {
++            const Clock::time_point now = Clock::now();
++            const double total = ms(turnStart, now);
++            turnStart = now;
++            turns++;
++            totalSum += total;
++            totalWorst = (total > totalWorst) ? total : totalWorst;
++            if (turnsPrinted < 6) {
++                turnsPrinted++;
++                print(cur, nullptr, total, 1.0);
++            }
++
++            for (int i = 0; i < StageCount; i++) {
++                sum[i] += cur[i];
++                worst[i] = (cur[i] > worst[i]) ? cur[i] : worst[i];
++                cur[i] = 0.0;
++            }
++
++            if (ms(windowStart, now) >= 10000.0) {
++                print(sum, worst, totalSum, double(turns));
++                for (int i = 0; i < StageCount; i++) {
++                    sum[i] = worst[i] = 0.0;
++                }
++
++                totalSum = totalWorst = 0.0;
++                turns = 0;
++                windowStart = now;
++            }
++        }
++
++        void print(const double *values, const double *worsts, double total, double count) const {
++            char line[640];
++            int n = 0;
++            double rest = total;
++            auto add = [&](const char *format, auto... args) {
++                if (n < int(sizeof(line)) - 1) {
++                    n += snprintf(line + n, sizeof(line) - size_t(n), format, args...);
++                }
++            };
++
++            if (worsts != nullptr) {
++                add("RT64 time: %s: %u in 10 s, ms mean (worst): whole %.2f (%.1f)", title, turns, total / count, totalWorst);
++            }
++            else {
++                add("RT64 time: %s #%u, ms: whole %.2f", title, turnsPrinted, total);
++            }
++
++            for (int i = 0; i < StageCount; i++) {
++                rest -= values[i];
++                if (values[i] <= 0.0) {
++                    continue;
++                }
++
++                if (worsts != nullptr) {
++                    add("; %s %.2f (%.1f)", name(i), values[i] / count, worsts[i]);
++                }
++                else {
++                    add("; %s %.2f", name(i), values[i]);
++                }
++            }
++
++            add("; rest (its own work) %.2f", rest / count);
++            fprintf(stderr, "%s\n", line);
++        }
++    };
++
++    // The log of the thread running now (none: nothing is measured).
++    inline thread_local StageLog *threadStages = nullptr;
++
++    struct StageScope {
++        StageLog *log;
++        StageLog::Stage stage;
++        StageLog::Clock::time_point start;
++
++        explicit StageScope(StageLog::Stage stage) : log(threadStages), stage(stage) {
++            if (log != nullptr) {
++                start = StageLog::Clock::now();
++            }
++        }
++
++        ~StageScope() {
++            if (log != nullptr) {
++                log->cur[stage] += StageLog::ms(start, StageLog::Clock::now());
++            }
++        }
++    };
++};
+--- a/src/contrib/plume/plume_vulkan.cpp
++++ b/src/contrib/plume/plume_vulkan.cpp
+@@ -10,6 +10,8 @@
+ 
+ #include "plume_vulkan.h"
+ 
++#include <atomic>
++#include <chrono>
+ #include <algorithm>
+ #include <cmath>
+ #include <climits>
+@@ -909,10 +911,29 @@
+             return nullptr;
+         }
+ 
++        // (port patch 0010) Cached host memory isn't always coherent on mobile GPUs: what the GPU wrote must
++        // be made visible here (VMA does nothing when the memory is coherent).
++        if (desc.heapType == RenderHeapType::READBACK) {
++            vmaInvalidateAllocation(device->allocator, allocation, 0, VK_WHOLE_SIZE);
++
++            static std::atomic<bool> logged = false;
++            if (!logged.exchange(true)) {
++                VkMemoryPropertyFlags memoryFlags = 0;
++                vmaGetAllocationMemoryProperties(device->allocator, allocation, &memoryFlags);
++                fprintf(stderr, "Vulkan readback memory: flags 0x%X (coherent %d, cached %d)\n", memoryFlags,
++                    (memoryFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0, (memoryFlags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != 0);
++            }
++        }
++
+         return data;
+     }
+ 
+     void VulkanBuffer::unmap(uint32_t subresource, const RenderRange *writtenRange) {
++        // (port patch 0010) as in map: what the CPU wrote must reach the GPU
++        if (desc.heapType != RenderHeapType::READBACK) {
++            vmaFlushAllocation(device->allocator, allocation, 0, VK_WHOLE_SIZE);
++        }
++
+         vmaUnmapMemory(device->allocator, allocation);
+     }
+ 
+@@ -2073,6 +2094,27 @@
+ 
+     // VulkanSwapChain
+ 
++    // (port patch 0010) what the surface offers and what was chosen, for the app's log
++    static const char *surfaceFormatName(VkFormat format) {
++        switch (format) {
++        case VK_FORMAT_UNDEFINED: return "UNDEFINED";
++        case VK_FORMAT_R5G6B5_UNORM_PACK16: return "R5G6B5_UNORM";
++        case VK_FORMAT_R8_UNORM: return "R8_UNORM";
++        case VK_FORMAT_R8G8B8A8_UNORM: return "R8G8B8A8_UNORM";
++        case VK_FORMAT_R8G8B8A8_SRGB: return "R8G8B8A8_SRGB";
++        case VK_FORMAT_B8G8R8A8_UNORM: return "B8G8R8A8_UNORM";
++        case VK_FORMAT_B8G8R8A8_SRGB: return "B8G8R8A8_SRGB";
++        case VK_FORMAT_A2B10G10R10_UNORM_PACK32: return "A2B10G10R10_UNORM";
++        case VK_FORMAT_R16G16B16A16_SFLOAT: return "R16G16B16A16_SFLOAT";
++        case VK_FORMAT_R10X6G10X6B10X6A10X6_UNORM_4PACK16: return "R10X6G10X6B10X6A10X6_UNORM";
++        default: return "?";
++        }
++    }
++
++    static double elapsedMs(std::chrono::steady_clock::time_point start) {
++        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
++    }
++
+     VulkanSwapChain::VulkanSwapChain(VulkanCommandQueue *commandQueue, const RenderSwapChainDesc &desc) {
+         assert(commandQueue != nullptr);
+         assert(desc.textureCount > 0);
+@@ -2194,18 +2236,31 @@
+         immediatePresentModeSupported = std::find(presentModes.begin(), presentModes.end(), VK_PRESENT_MODE_IMMEDIATE_KHR) != presentModes.end();
+         mailboxPresentModeSupported = std::find(presentModes.begin(), presentModes.end(), VK_PRESENT_MODE_MAILBOX_KHR) != presentModes.end();
+ 
++        // (port patch 0010)
++        fprintf(stderr, "Vulkan surface: extent %ux%u (min %ux%u, max %ux%u), images %u to %u, transform 0x%X (supported 0x%X), composite alpha supported 0x%X, usage supported 0x%X\n",
++            surfaceCapabilities.currentExtent.width, surfaceCapabilities.currentExtent.height, surfaceCapabilities.minImageExtent.width, surfaceCapabilities.minImageExtent.height,
++            surfaceCapabilities.maxImageExtent.width, surfaceCapabilities.maxImageExtent.height, surfaceCapabilities.minImageCount, surfaceCapabilities.maxImageCount,
++            uint32_t(surfaceCapabilities.currentTransform), surfaceCapabilities.supportedTransforms, surfaceCapabilities.supportedCompositeAlpha, surfaceCapabilities.supportedUsageFlags);
++        for (uint32_t i = 0; i < surfaceFormatCount; i++) {
++            fprintf(stderr, "Vulkan surface format %u of %u: %s (%d), colour space %d\n", i + 1, surfaceFormatCount, surfaceFormatName(surfaceFormats[i].format),
++                int(surfaceFormats[i].format), int(surfaceFormats[i].colorSpace));
++        }
++
++        for (uint32_t i = 0; i < presentModeCount; i++) {
++            fprintf(stderr, "Vulkan surface present mode %u of %u: %d\n", i + 1, presentModeCount, int(presentModes[i]));
++        }
++
+         // Check if the format we requested is part of the supported surface formats.
+         std::vector<VkSurfaceFormatKHR> compatibleSurfaceFormats;
+         VkFormat requestedFormat = toVk(desc.format);
+         for (uint32_t i = 0; i < surfaceFormatCount; i++) {
+             if (surfaceFormats[i].format == requestedFormat) {
+-                compatibleSurfaceFormats.emplace_back(surfaceFormats[i]);
+-                break;
++                compatibleSurfaceFormats.emplace_back(surfaceFormats[i]);   // (port patch 0010) all its colour spaces
+             }
+         }
+ 
+         if (compatibleSurfaceFormats.empty()) {
+-            fprintf(stderr, "No compatible surface formats were found.\n");
++            fprintf(stderr, "No compatible surface formats were found: %s (%d) was asked for.\n", surfaceFormatName(requestedFormat), int(requestedFormat));
+             return;
+         }
+ 
+@@ -2236,6 +2291,10 @@
+             return;
+         }
+ 
++        // (port patch 0010)
++        fprintf(stderr, "Vulkan surface: chosen %s, colour space %d, present mode %d, composite alpha 0x%X, %u images\n", surfaceFormatName(pickedSurfaceFormat.format),
++            int(pickedSurfaceFormat.colorSpace), int(requiredPresentMode), uint32_t(pickedAlphaFlag), this->desc.textureCount);
++
+         // Parent command queue should track this swap chain.
+         commandQueue->swapChains.insert(this);
+     }
+@@ -2283,7 +2342,20 @@
+         VkResult res;
+         {
+             const std::scoped_lock queueLock(*commandQueue->queue->mutex);
++            const auto presentStart = std::chrono::steady_clock::now();
+             res = vkQueuePresentKHR(commandQueue->queue->vk, &presentInfo);
++
++            // (port patch 0010) the first results, then every change of result
++            static uint32_t presentsLogged = 0;
++            static uint64_t presentsMade = 0;
++            static VkResult lastResult = VK_SUCCESS;
++            presentsMade++;
++            if ((presentsMade <= 5) || ((res != lastResult) && (presentsLogged < 60))) {
++                presentsLogged++;
++                fprintf(stderr, "Vulkan present %llu: image %u, result %d, %.2f ms\n", (unsigned long long)(presentsMade), textureIndex, int(res), elapsedMs(presentStart));
++            }
++
++            lastResult = res;
+         }
+ 
+ #if defined(__APPLE__)
+@@ -2310,6 +2382,12 @@
+     }
+ 
+     bool VulkanSwapChain::resize() {
++        // (port patch 0010) Android's vkCreateSwapchainKHR makes one even for VK_FORMAT_UNDEFINED.
++        if (pickedSurfaceFormat.format == VK_FORMAT_UNDEFINED) {
++            return false;
++        }
++
++        const auto resizeStart = std::chrono::steady_clock::now();
+         getWindowSize(width, height);
+ 
+         // Don't recreate the swap chain at all if the window doesn't have a valid size.
+@@ -2397,6 +2475,16 @@
+             textures[i].createImageView(pickedSurfaceFormat.format);
+         }
+ 
++        // (port patch 0010) the first ones, then every 100th (a swap chain made for every picture shows)
++        static uint32_t swapChainsMade = 0;
++        swapChainsMade++;
++        if ((swapChainsMade <= 10) || ((swapChainsMade % 100) == 0)) {
++            fprintf(stderr, "Vulkan swap chain %u made: %ux%u (the surface is %ux%u), %s, colour space %d, present mode %d, composite alpha 0x%X, transform 0x%X (the surface's 0x%X), usage 0x%X, %u images, %.1f ms\n",
++                swapChainsMade, width, height, surfaceCapabilities.currentExtent.width, surfaceCapabilities.currentExtent.height, surfaceFormatName(createInfo.imageFormat),
++                int(createInfo.imageColorSpace), int(createInfo.presentMode), uint32_t(createInfo.compositeAlpha), uint32_t(createInfo.preTransform),
++                uint32_t(surfaceCapabilities.currentTransform), createInfo.imageUsage, desc.textureCount, elapsedMs(resizeStart));
++        }
++
+         return true;
+     }
+ 
+@@ -2486,7 +2574,20 @@
+         assert(signalSemaphore != nullptr);
+ 
+         VulkanCommandSemaphore *interfaceSemaphore = static_cast<VulkanCommandSemaphore *>(signalSemaphore);
++        const auto acquireStart = std::chrono::steady_clock::now();
+         VkResult res = vkAcquireNextImageKHR(commandQueue->device->vk, vk, UINT64_MAX, interfaceSemaphore->vk, VK_NULL_HANDLE, textureIndex);
++
++        // (port patch 0010) the first results, then every change of result
++        static uint32_t acquiresLogged = 0;
++        static uint64_t acquiresMade = 0;
++        static VkResult lastResult = VK_SUCCESS;
++        acquiresMade++;
++        if ((acquiresMade <= 5) || ((res != lastResult) && (acquiresLogged < 60))) {
++            acquiresLogged++;
++            fprintf(stderr, "Vulkan acquire %llu: image %u, result %d, %.2f ms\n", (unsigned long long)(acquiresMade), *textureIndex, int(res), elapsedMs(acquireStart));
++        }
++
++        lastResult = res;
+         if ((res != VK_SUCCESS) && (res != VK_SUBOPTIMAL_KHR)) {
+             return false;
+         }
+--- a/src/hle/rt64_application.cpp
++++ b/src/hle/rt64_application.cpp
+@@ -11,6 +11,7 @@
+ #include "common/rt64_dynamic_libraries.h"
+ #include "common/rt64_elapsed_timer.h"
+ #include "common/rt64_math.h"
++#include "common/rt64_stage_log.h"
+ 
+ #if RT_ENABLED
+ #   include "res/bluenoise/LDR_64_64_64_RGB1.h"
+@@ -325,7 +326,9 @@
+         // Create the swap chain with the texture count specified from the configuration.
+         RenderSwapChainDesc swapChainDesc;
+         swapChainDesc.renderWindow = appWindow->windowHandle;
+-        swapChainDesc.format = RenderFormat::B8G8R8A8_UNORM;
++        // (port patch 0010) Android's surfaces never offer BGRA; R8G8B8A8_UNORM is the one every device has. The
++        // pipelines that draw to the swap chain (rt64_shader_library.cpp) use the same.
++        swapChainDesc.format = RenderFormat::R8G8B8A8_UNORM;
+         swapChainDesc.textureCount = (userConfig.displayBuffering == UserConfiguration::DisplayBuffering::Triple) ? 3 : 2;
+ 
+         // Enable present wait if supported by the device. We specify a max latency of 1 as we use it to wait right before the next
+@@ -494,7 +497,13 @@
+ #       endif
+ 
+             if (isHLE) {
++                // (port patch 0010)
++                static StageLog gameStages("display list (game thread)");
++                threadStages = &gameStages;
++                gameStages.begin();
+                 interpreter->processDisplayLists(dlStartAddress, dlStart);
++                gameStages.end();
++                threadStages = nullptr;
+             }
+             else {
+                 interpreter->processRDPLists(dlStartAddress, dlStart, dlEnd);
+--- a/src/hle/rt64_present_queue.cpp
++++ b/src/hle/rt64_present_queue.cpp
+@@ -7,6 +7,7 @@
+ #include <algorithm>
+ #include <cmath>
+ 
++#include "common/rt64_stage_log.h"
+ #include "common/rt64_thread.h"
+ #include "rhi/rt64_render_hooks.h"
+ 
+@@ -46,15 +47,14 @@
+         int nextWriteCursor = (writeCursor + 1) % presents.size();
+ 
+         // Stall the thread until the barrier is lifted if we're trying to write on a present being used by the GPU.
+-        bool waitForBarrier;
+-        do {
+-            const std::scoped_lock lock(cursorMutex);
+-            waitForBarrier = (nextWriteCursor == barrierCursor);
+-        } while (waitForBarrier);
+-
+-        // Modify the cursor and notify anything waiting on the queue.
++        // (port patch 0010) Asleep until threadAdvanceBarrier (see WorkloadQueue::advanceToNextWorkload).
+         {
+-            const std::scoped_lock lock(cursorMutex);
++            std::unique_lock<std::mutex> lock(cursorMutex);
++            cursorCondition.wait(lock, [&]() {
++                return nextWriteCursor != barrierCursor;
++            });
++
++            // Modify the cursor and notify anything waiting on the queue.
+             writeCursor = nextWriteCursor;
+         }
+ 
+@@ -311,6 +311,7 @@
+             const bool interpolated = (framesToPresent > 1) || ((targetRate > 0) && (viOriginalRate > 0) && (targetRate > viOriginalRate));
+             const bool presentFrame = (i < framesToPresent) && swapChainValid && !dropToCatchUp(present, i, framesToPresent, targetRate, interpolated);
+             if (presentFrame) {
++                StageScope stage(StageLog::Acquire);   // (port patch 0010)
+                 swapChainValid = ext.swapChain->acquireTexture(acquiredSemaphore.get(), &swapChainIndex);
+             }
+ 
+@@ -751,6 +752,7 @@
+             return SUCCEEDED(d3d12SwapChain->d3d->Present(std::min(syncInterval, 4U), 0));
+         }
+ #   endif
++        StageScope stage(StageLog::PresentCall);   // (port patch 0010)
+         return ext.swapChain->present(swapChainIndex, waitSemaphores, 1);
+     }
+ 
+@@ -780,13 +782,22 @@
+     }
+     
+     void PresentQueue::threadAdvanceBarrier() {
+-        std::scoped_lock<std::mutex> cursorLock(cursorMutex);
+-        barrierCursor = (barrierCursor + 1) % presents.size();
++        {
++            std::scoped_lock<std::mutex> cursorLock(cursorMutex);
++            barrierCursor = (barrierCursor + 1) % presents.size();
++        }
++
++        cursorCondition.notify_all();   // (port patch 0010) advanceToNextPresent
+     }
+ 
+     void PresentQueue::threadLoop() {
+         Thread::setCurrentThreadName("RT64 Present");
+ 
++        // (port patch 0010)
++        static StageLog presentStages("picture (present thread)");
++        threadStages = &presentStages;
++        presentStages.begin();
++
+         // Create the semaphore the acquire method will use.
+         acquiredSemaphore = ext.device->createCommandSemaphore();
+ 
+@@ -805,6 +816,7 @@
+         bool swapChainValid = !ext.swapChain->needsResize();
+         while (presentThreadRunning) {
+             {
++                StageScope stage(StageLog::Idle);
+                 std::unique_lock<std::mutex> cursorLock(cursorMutex);
+                 cursorCondition.wait(cursorLock, [&]() {
+                     return (writeCursor != threadCursor) || !presentThreadRunning;
+@@ -825,7 +837,11 @@
+                     ext.presentGraphicsWorker->commandList->end();
+                     ext.presentGraphicsWorker->execute();
+                     ext.presentGraphicsWorker->wait();
+-                    swapChainValid = ext.swapChain->resize();
++                    {
++                        StageScope stage(StageLog::Recreate);
++                        swapChainValid = ext.swapChain->resize();
++                    }
++
+                     swapChainFramebuffers.clear();
+ 
+                     if (swapChainValid) {
+@@ -843,7 +859,8 @@
+                     ext.sharedResources->setSwapChainRate(std::min(ext.appWindow->getRefreshRate(), displayTimingRate));
+                 }
+ 
+-                if (displayTiming) {
++                if (displayTiming && !ext.swapChain->isEmpty()) {   // (port patch 0010: no swap chain, no query)
++                    StageScope stage(StageLog::RefreshQuery);
+                     uint32_t newDisplayTimingRate = ext.swapChain->getRefreshRate();
+                     if (newDisplayTimingRate == 0) {
+                         newDisplayTimingRate = UINT32_MAX;
+@@ -858,7 +875,10 @@
+                 skipPresent = skipPresent || ext.swapChain->isEmpty();
+ 
+                 Present &present = presents[processCursor];
+-                ext.workloadQueue->waitForWorkloadId(present.workloadId);
++                {
++                    StageScope stage(StageLog::WorkloadWait);
++                    ext.workloadQueue->waitForWorkloadId(present.workloadId);
++                }
+ 
+                 if (!presentThreadRunning) {
+                     continue;
+@@ -883,6 +903,7 @@
+                     threadAdvanceBarrier();
+                 }
+ 
++                presentStages.end();
+                 processCursor = -1;
+             }
+         }
+--- a/src/hle/rt64_state.cpp
++++ b/src/hle/rt64_state.cpp
+@@ -14,6 +14,7 @@
+ 
+ #include "common/rt64_elapsed_timer.h"
+ #include "common/rt64_math.h"
++#include "common/rt64_stage_log.h"
+ #include "common/rt64_tmem_hasher.h"
+ #include "preset/rt64_preset_draw_call.h"
+ #include "preset/rt64_preset_light.h"
+@@ -1154,7 +1155,10 @@
+ 
+         // Make sure pipelines for the ubershader have been created before rendering. This condition is executed regardless
+         // of whether rendering to RAM is active so the workload queue is guaranteed to have the pipelines ready as well.
+-        ext.rasterShaderCache->shaderUber->waitForPipelineCreation();
++        {
++            StageScope stage(StageLog::ShaderWait);   // (port patch 0010)
++            ext.rasterShaderCache->shaderUber->waitForPipelineCreation();
++        }
+ 
+         if (renderToRDRAM) {
+             const hlslpp::float2 resolutionScale(1.0f, 1.0f);
+@@ -1310,7 +1314,11 @@
+                 }
+ 
+                 // Synchronize all texture uploads before filling out the GPU tiles and update the texture cache on the framebuffer renderer.
+-                ext.textureCache->waitForGPUUploads();
++                {
++                    StageScope stage(StageLog::UploadWait);   // (port patch 0010)
++                    ext.textureCache->waitForGPUUploads();
++                }
++
+                 framebufferRenderer->updateTextureCache(ext.textureCache);
+ 
+                 thread_local std::vector<BufferUploader *> bufferUploaders;
+@@ -1469,10 +1477,15 @@
+                 }
+ 
+                 ext.framebufferGraphicsWorker->commandList->end();
+-                framebufferRenderer->waitForUploaders();
++                {
++                    StageScope stage(StageLog::UploadWait);   // (port patch 0010)
++                    framebufferRenderer->waitForUploaders();
++                }
++
+                 ext.framebufferGraphicsWorker->execute();
+                 ext.framebufferGraphicsWorker->wait();
+ 
++                StageScope copyStage(StageLog::CopyToRAM);   // (port patch 0010)
+                 pairCursor = framebufferPairCursor;
+                 while (pairCursor < maxFramebufferPair) {
+                     if (getFramebufferPairs(pairCursor)) {
+--- a/src/hle/rt64_workload_queue.cpp
++++ b/src/hle/rt64_workload_queue.cpp
+@@ -4,6 +4,7 @@
+ 
+ #include "rt64_workload_queue.h"
+ 
++#include "common/rt64_stage_log.h"
+ #include "common/rt64_thread.h"
+ 
+ #include "rt64_present_queue.h"
+@@ -51,15 +52,16 @@
+         int nextWriteCursor = (writeCursor + 1) % workloads.size();
+ 
+         // Stall the thread until the barrier is lifted if we're trying to write on a workload being used by the GPU.
+-        bool waitForBarrier;
+-        do {
+-            const std::scoped_lock lock(cursorMutex);
+-            waitForBarrier = (nextWriteCursor == barrierCursor);
+-        } while (waitForBarrier);
+-
+-        // Modify the cursor and notify anything waiting on the queue.
++        // (port patch 0010) Asleep until threadAdvanceBarrier, not RT64's loop around the mutex: that loop kept a
++        // core busy and kept taking the mutex the render thread needs to lift the barrier.
+         {
+-            const std::scoped_lock lock(cursorMutex);
++            StageScope stage(StageLog::QueueFull);
++            std::unique_lock<std::mutex> lock(cursorMutex);
++            cursorCondition.wait(lock, [&]() {
++                return nextWriteCursor != barrierCursor;
++            });
++
++            // Modify the cursor and notify anything waiting on the queue.
+             writeCursor = nextWriteCursor;
+         }
+ 
+@@ -839,7 +841,11 @@
+ 
+             ext.workloadGraphicsWorker->commandList->writeTimestamp(queryPool.get(), 1);
+             ext.workloadGraphicsWorker->commandList->end();
+-            framebufferRenderer->waitForUploaders();
++            {
++                StageScope stage(StageLog::UploadWait);
++                framebufferRenderer->waitForUploaders();
++            }
++
+             ext.workloadGraphicsWorker->execute();
+             ext.workloadGraphicsWorker->wait();
+             workerMutex.unlock();
+@@ -865,8 +871,12 @@
+     }
+ 
+     void WorkloadQueue::threadAdvanceBarrier() {
+-        std::scoped_lock<std::mutex> cursorLock(cursorMutex);
+-        barrierCursor = (barrierCursor + 1) % workloads.size();
++        {
++            std::scoped_lock<std::mutex> cursorLock(cursorMutex);
++            barrierCursor = (barrierCursor + 1) % workloads.size();
++        }
++
++        cursorCondition.notify_all();   // (port patch 0010) advanceToNextWorkload
+     }
+ 
+     void WorkloadQueue::threadAdvanceWorkloadId(uint64_t newWorkloadId) {
+@@ -881,6 +891,11 @@
+     void WorkloadQueue::renderThreadLoop() {
+         Thread::setCurrentThreadName("RT64 Workload");
+ 
++        // (port patch 0010)
++        static StageLog workloadStages("workload (render thread)");
++        threadStages = &workloadStages;
++        workloadStages.begin();
++
+         WorkloadConfiguration workloadConfig;
+         int64_t logicalTicks = 0;
+         int64_t displayTicks = 0;
+@@ -890,6 +905,7 @@
+         bool frameReduction = false;
+         while (threadsRunning) {
+             {
++                StageScope stage(StageLog::Idle);
+                 std::unique_lock<std::mutex> cursorLock(cursorMutex);
+                 cursorCondition.wait(cursorLock, [&]() {
+                     return (writeCursor != threadCursor) || !threadsRunning;
+@@ -904,7 +920,10 @@
+             if (processCursor >= 0) {
+                 std::unique_lock<std::mutex> threadLock(threadMutex);
+                 Workload &workload = workloads[processCursor];
+-                ext.presentQueue->waitForPresentId(workload.presentId);
++                {
++                    StageScope stage(StageLog::PresentIdWait);
++                    ext.presentQueue->waitForPresentId(workload.presentId);
++                }
+ 
+                 if (!threadsRunning) {
+                     continue;
+@@ -1191,6 +1210,7 @@
+                 }
+ 
+                 processCursor = -1;
++                workloadStages.end();
+                 workloadProfiler.end();
+                 workloadProfiler.log();
+                 workloadProfiler.reset();
+--- a/src/render/rt64_render_worker.cpp
++++ b/src/render/rt64_render_worker.cpp
+@@ -4,6 +4,8 @@
+ 
+ #include "rt64_render_worker.h"
+ 
++#include "common/rt64_stage_log.h"
++
+ namespace RT64 {
+     // RenderWorker
+ 
+@@ -25,6 +27,7 @@
+     }
+ 
+     void RenderWorker::wait() {
++        StageScope stage(StageLog::GpuFence);   // (port patch 0010)
+         commandQueue->waitForCommandFence(commandFence.get());
+     }
+ 
+--- a/src/render/rt64_shader_library.cpp
++++ b/src/render/rt64_shader_library.cpp
+@@ -599,7 +599,7 @@
+             RenderGraphicsPipelineDesc pipelineDesc;
+             pipelineDesc.vertexShader = fullScreenVertexShader.get();
+             pipelineDesc.pixelShader = regularShader.get();
+-            pipelineDesc.renderTargetFormat[0] = RenderFormat::B8G8R8A8_UNORM; // TODO: Use whatever format the swap chain was created with.
++            pipelineDesc.renderTargetFormat[0] = RenderFormat::R8G8B8A8_UNORM; // (port patch 0010) Android: the swap chain's format (rt64_application.cpp).
+             pipelineDesc.renderTargetBlend[0] = RenderBlendDesc::Copy();
+             pipelineDesc.renderTargetCount = 1;
+             pipelineDesc.pipelineLayout = videoInterfaceNearest.pipelineLayout.get();

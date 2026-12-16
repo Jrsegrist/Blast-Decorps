@@ -352,6 +352,10 @@ bool openAudio(unsigned rate) {
     g_audioRate = rate;
     SDL_PauseAudioDevice(g_audioDev, 0);
     host_log("live: sound at %u Hz (%s)\n", rate, SDL_GetCurrentAudioDriver());
+#ifdef __ANDROID__
+    host_log("live: sound device: %d Hz, %d channels, format 0x%X, buffer %d samples (%.1f ms)\n", have.freq,
+             have.channels, unsigned(have.format), have.samples, have.samples * 1000.0 / std::max(have.freq, 1));
+#endif
     return true;
 }
 
@@ -364,6 +368,24 @@ void liveAudio(const short *lr, unsigned frames, unsigned rate) {
         g_audioResets++;
         queued = 0;
     }
+#ifdef __ANDROID__
+    {   /* whether the sound runs dry, about every 10 s */
+        static unsigned fed, empty;
+        static double least = 1e9, sum;
+        fed++;
+        if (queued <= 0.0) empty++;
+        least = std::min(least, queued);
+        sum += queued;
+        if (fed == 600) {
+            host_log("live: sound: %u buffers given, the queue empty before %u of them; queue ms mean %.0f least %.0f "
+                     "(target 60); start-overs %u\n", fed, empty, sum / fed * 1000.0 / rate, least * 1000.0 / rate,
+                     g_audioResets);
+            fed = empty = 0;
+            least = 1e9;
+            sum = 0.0;
+        }
+    }
+#endif
     /* step through the input faster when the queue is long, slower when short */
     double step = 1.0 + std::max(-0.005, std::min(0.005, (queued - target) / target * 0.005));
     static unsigned calls;

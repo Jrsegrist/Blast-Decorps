@@ -8,6 +8,8 @@
  * static arrays of the library (in its .bss: no file space).  The C heap is above 4 GB on Android:
  * only host code keeps heap blocks (the game is never given one), as in the AddressSanitizer build. */
 #include <errno.h>
+#include <pthread.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -81,7 +83,27 @@ typedef struct Fiber {
 /* 1 MB per fiber (as plat_host.c's reservation), below 4 GB with the library */
 #define FIBER_STACK 0x100000
 #define FIBER_STACKS 24
-static unsigned char g_stacks[FIBER_STACKS][FIBER_STACK] __attribute__((aligned(16)));
+/* the game's stacks, all below 4 GB in the library's .bss, in one block in this order (host_run_low):
+ *   boot   the stack of the thread the whole game runs on (BOOT_STACK, plus BOOT_ART_PAD at its
+ *          bottom for what Android's runtime takes of a thread's stack: its guard and protected pages
+ *          and its overflow reserve); the thread's stack as pthread and ART know it
+ *   fibers the game threads' fiber stacks, ABOVE the boot thread's stack.
+ * Why: Android's runtime refuses a Java call (JNI Call*Method, which SDL's video, cursor, message box
+ * and audio use) made with the stack pointer below the calling thread's stack end (ART
+ * art_method.cc ArtMethod::Invoke: frame address < GetStackEnd -> StackOverflowError, and the call
+ * returns 0/NULL).  The game used to run on a stack of its own switched to on SDL's thread, whose
+ * real stack is far above 4 GB: every Java call from the game failed (a test on a Retroid Pocket Duo:
+ * SDL_CreateWindow failed, and SDL's message box aborted in GetObjectClass(NULL)).  Now the game runs
+ * on a thread of its own whose stack is the boot block; the fiber stacks lie above that stack's end,
+ * so calls from a fiber pass the check too (it checks the lower bound only).  64 KB-aligned: ART
+ * mprotects the lowest pages (any page size up to 64 KB). */
+#define BOOT_STACK 0x800000
+#define BOOT_ART_PAD 0x40000
+static struct {
+    unsigned char boot[BOOT_ART_PAD + BOOT_STACK];
+    unsigned char fibers[FIBER_STACKS][FIBER_STACK];
+} g_low_stacks __attribute__((aligned(0x10000)));
+#define g_stacks g_low_stacks.fibers
 static unsigned char g_stack_used[FIBER_STACKS];
 static Fiber g_main;
 static Fiber *g_cur;
@@ -157,30 +179,46 @@ void host_fiber_delete(HostFiber p) {
     free(f);
 }
 
-/* the whole game on a stack below 4 GB (plat_host.h host_run_low): the thread's own is above it */
-#define BOOT_STACK 0x800000
-static unsigned char g_boot_stack[BOOT_STACK] __attribute__((aligned(16)));
+/* the whole game on a thread whose stack is below 4 GB (plat_host.h host_run_low; g_low_stacks above):
+ * the calling thread's own stack is above 4 GB.  FN runs on the new thread; this one waits for it.  On
+ * Android FN must attach the thread to Java first thing, while nothing lies on the fiber stacks (ART
+ * discards the pages of the stack below the attaching frame: Thread::InstallImplicitProtection). */
 static int (*g_boot_fn)(void *);
 static void *g_boot_arg;
 static int g_boot_ret;
-static HostCtx g_boot_ret_ctx, g_boot_ctx;
+static unsigned char g_boot_altstack[0x10000] __attribute__((aligned(16)));
 
-static void boot_entry(void *p) {
+static void *boot_thread(void *p) {
+    stack_t ss;
     (void) p;
+    /* (crash_posix.c's handler runs on an alternate stack, which is per thread) */
+    ss.ss_sp = g_boot_altstack;
+    ss.ss_size = sizeof g_boot_altstack;
+    ss.ss_flags = 0;
+    sigaltstack(&ss, NULL);
     host_set_fpu_mode();
     g_boot_ret = g_boot_fn(g_boot_arg);
-    host_ctx_switch(&g_boot_ctx, &g_boot_ret_ctx);
+    return NULL;
 }
 
 int host_run_low(int (*fn)(void *), void *arg) {
+    pthread_attr_t a;
+    pthread_t t;
+    int e;
     g_boot_fn = fn;
     g_boot_arg = arg;
-    memset(&g_boot_ctx, 0, sizeof g_boot_ctx);
-    g_boot_ctx.x19_x28[0] = 0;
-    g_boot_ctx.x19_x28[1] = (uint64_t) (uintptr_t) boot_entry;
-    g_boot_ctx.lr = (uint64_t) (uintptr_t) host_ctx_start;
-    g_boot_ctx.sp = (uint64_t) (uintptr_t) (g_boot_stack + BOOT_STACK);
-    host_ctx_switch(&g_boot_ret_ctx, &g_boot_ctx);
+    pthread_attr_init(&a);
+    e = pthread_attr_setstack(&a, g_low_stacks.boot, sizeof g_low_stacks.boot);
+    if (e == 0) e = pthread_create(&t, &a, boot_thread, NULL);
+    pthread_attr_destroy(&a);
+    host_log("host: the game thread's stack 0x%08llX-0x%08llX, fiber stacks 0x%08llX-0x%08llX%s%s\n",
+             (unsigned long long) (uintptr_t) g_low_stacks.boot,
+             (unsigned long long) (uintptr_t) (g_low_stacks.boot + sizeof g_low_stacks.boot),
+             (unsigned long long) (uintptr_t) g_low_stacks.fibers,
+             (unsigned long long) (uintptr_t) (g_low_stacks.fibers + FIBER_STACKS),
+             e ? "; can't start the thread: " : "", e ? strerror(e) : "");
+    if (e != 0) host_fatal("Can't start the game's thread (stack below 4 GB): %s", strerror(e));
+    pthread_join(t, NULL);
     return g_boot_ret;
 }
 

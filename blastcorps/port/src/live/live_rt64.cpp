@@ -168,6 +168,10 @@
 
 #include <SDL.h>
 #include <SDL_syswm.h>
+#ifdef __ANDROID__
+#include <SDL_vulkan.h>
+#include <android/native_window.h>
+#endif
 
 #include "hle/rt64_application.h"
 #include "hle/rt64_workload_queue.h"
@@ -1691,13 +1695,41 @@ void prestart(HostOpts *o) {
     if (g_opt.fullscreen) flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
     const int winW = g_opt.windowW != 0 ? int(g_opt.windowW) : int(320 * scale);
     const int winH = g_opt.windowH != 0 ? int(g_opt.windowH) : int(240 * scale);
+#ifdef __ANDROID__
+    /* a Vulkan window: without a graphics flag SDL's Android driver makes the window an OpenGL ES one
+     * (SDL_video.c SDL_DefaultGraphicsBackends) and puts an EGL surface on its ANativeWindow, which
+     * vkCreateAndroidSurfaceKHR then can't use (SDL_androidwindow.c Android_CreateWindow) */
+    flags |= SDL_WINDOW_VULKAN;
+    host_log("live: SDL video driver %s; creating the window: %dx%d, flags 0x%X\n", SDL_GetCurrentVideoDriver(),
+             winW, winH, unsigned(flags));
+    SDL_ClearError();
+#endif
     g_window = SDL_CreateWindow(kTitle, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, winW, winH, flags);
+#ifdef __ANDROID__
+    /* (SDL's Android error text can be a later one: a failed window is destroyed, and resetting the
+     * cursor on the way can say "That operation is not supported"; a failed Java call is logged here) */
+    androidJniCheck("SDL_CreateWindow");
+#endif
     if (g_window == nullptr) host_fatal("Can't create the game window: %s", SDL_GetError());
     SDL_SetWindowMinimumSize(g_window, 320, 240);
     if (g_opt.fullscreen) SDL_ShowCursor(SDL_DISABLE);
     SDL_SysWMinfo wm;
     SDL_VERSION(&wm.version);
     if (!SDL_GetWindowWMInfo(g_window, &wm)) host_fatal("SDL_GetWindowWMInfo: %s", SDL_GetError());
+#ifdef __ANDROID__
+    androidJniCheck("the window's set-up");
+    {
+        int w = 0, h = 0, pw = 0, ph = 0;
+        SDL_GetWindowSize(g_window, &w, &h);
+        SDL_Vulkan_GetDrawableSize(g_window, &pw, &ph);
+        ANativeWindow *nw = wm.info.android.window;
+        host_log("live: window made: %dx%d (drawable %dx%d), flags 0x%X; ANativeWindow %p: %dx%d, format %d\n", w,
+                 h, pw, ph, unsigned(SDL_GetWindowFlags(g_window)), (void *) nw,
+                 nw != nullptr ? ANativeWindow_getWidth(nw) : -1, nw != nullptr ? ANativeWindow_getHeight(nw) : -1,
+                 nw != nullptr ? ANativeWindow_getFormat(nw) : -1);
+        if (nw == nullptr) host_fatal("The game window has no Android surface (ANativeWindow) for Vulkan.");
+    }
+#endif
 
     RT64::Application::Core core = {};
 #ifdef _WIN32
@@ -1748,7 +1780,12 @@ void prestart(HostOpts *o) {
 #ifdef _WIN32
     RT64::Application::SetupResult res = g_app->setup(GetCurrentThreadId());
 #else
+    /* (plume logs each failed Vulkan step, instance, surface, device, swap chain, to stderr: bc.log) */
+    host_log("live: RT64 setup: Vulkan instance, the window's surface, device, swap chain...\n");
     RT64::Application::SetupResult res = g_app->setup(0);
+    host_log("live: RT64 setup: result %d (%s), device %s, swap chain %s\n", int(res),
+             res == RT64::Application::SetupResult::Success ? "success" : "failed", g_app->device ? "made" : "none",
+             g_app->swapChain ? "made" : "none");
 #endif
     if (res != RT64::Application::SetupResult::Success || !g_app->device)
         host_fatal("The renderer (RT64) could not start with %s (setup result %d).\n\n"

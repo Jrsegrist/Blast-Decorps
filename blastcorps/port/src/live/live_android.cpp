@@ -9,6 +9,7 @@
  * logDevice: the GPU, its driver and Vulkan version and RT64's view of what the device can do, into the
  * log once RT64 is up (what an Android user sends back). */
 #include <dirent.h>
+#include <jni.h>
 #include <sys/system_properties.h>
 #include <unistd.h>
 
@@ -63,6 +64,37 @@ void logDevice() {
                  "layout or sampler mirror clamp to edge): RT64 takes its slower or simpler path\n");
 }
 
+/* A Java exception left pending by SDL's last Java call (SDL doesn't check them: a failed call just
+ * returns 0 or NULL), into the log with WHERE, and cleared.  Returns whether there was one. */
+bool androidJniCheck(const char *where) {
+    JNIEnv *env = static_cast<JNIEnv *>(SDL_AndroidGetJNIEnv());
+    if (env == nullptr) {
+        host_log("android: %s: no JNI environment on this thread\n", where);
+        return true;
+    }
+    if (!env->ExceptionCheck()) return false;
+    jthrowable ex = env->ExceptionOccurred();
+    env->ExceptionClear();
+    std::string text = "(can't get its text)";
+    if (ex != nullptr) {
+        jclass c = env->GetObjectClass(ex);
+        jmethodID m = c != nullptr ? env->GetMethodID(c, "toString", "()Ljava/lang/String;") : nullptr;
+        jstring s = m != nullptr ? static_cast<jstring>(env->CallObjectMethod(ex, m)) : nullptr;
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        if (s != nullptr) {
+            if (const char *u = env->GetStringUTFChars(s, nullptr)) {
+                text = u;
+                env->ReleaseStringUTFChars(s, u);
+            }
+            env->DeleteLocalRef(s);
+        }
+        if (c != nullptr) env->DeleteLocalRef(c);
+        env->DeleteLocalRef(ex);
+    }
+    host_log("android: %s: a Java call failed: %s\n", where, text.c_str());
+    return true;
+}
+
 }  // namespace bcexe
 
 namespace {
@@ -73,8 +105,22 @@ std::string prop(const char *name) {
     return v;
 }
 
+/* SDL's message box on Android is a Java dialog: SDL_ShowSimpleMessageBox calls SDLActivity.getContext()
+ * and then GetObjectClass on the result, which aborts the process (ART JniAbort, "java_object == null")
+ * when the Java call failed.  So the box is shown only when Java can be reached from this thread;
+ * otherwise the text is in bc.log and logcat (host_message logged it) and nothing aborts. */
 void messageBox(const char *text, int error) {
-    SDL_ShowSimpleMessageBox(error ? SDL_MESSAGEBOX_ERROR : SDL_MESSAGEBOX_WARNING, "Blast Corps", text, nullptr);
+    bcexe::androidJniCheck("before the message box");
+    jobject act = static_cast<jobject>(SDL_AndroidGetActivity());
+    if (bcexe::androidJniCheck("message box: SDLActivity.getContext") || act == nullptr) {
+        host_log("android: the message box can't be shown (no Java activity from this thread); its text is above\n");
+        return;
+    }
+    static_cast<JNIEnv *>(SDL_AndroidGetJNIEnv())->DeleteLocalRef(act);
+    if (SDL_ShowSimpleMessageBox(error ? SDL_MESSAGEBOX_ERROR : SDL_MESSAGEBOX_WARNING, "Blast Corps", text,
+                                 nullptr) != 0)
+        host_log("android: the message box failed: %s\n", SDL_GetError());
+    bcexe::androidJniCheck("message box");
 }
 
 bool romName(const std::string &n) {
@@ -109,8 +155,19 @@ struct Boot {
     std::string dir;
 };
 
+/* the game's thread (host_run_low): attached to Java first thing (SDL attaches a thread on its first
+ * JNI use; here while nothing is on the fiber stacks, plat_host_posix.c), then a Java call to show
+ * that Java can be reached from the game's stack */
 int bootLow(void *p) {
     Boot *b = static_cast<Boot *>(p);
+    int local;
+    JNIEnv *env = static_cast<JNIEnv *>(SDL_AndroidGetJNIEnv());
+    jobject act = env != nullptr ? static_cast<jobject>(SDL_AndroidGetActivity()) : nullptr;
+    const bool failed = bcexe::androidJniCheck("game thread: SDLActivity.getContext");
+    host_log("android: game thread (stack at 0x%08llX): JNI %s, Java call %s\n",
+             (unsigned long long) (uintptr_t) &local, env != nullptr ? "attached" : "NOT attached",
+             act != nullptr && !failed ? "works" : "FAILED (the window and message boxes will fail too)");
+    if (act != nullptr) env->DeleteLocalRef(act);
     return liveMain(b->args, b->dir);
 }
 

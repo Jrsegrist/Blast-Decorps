@@ -101,6 +101,7 @@ const char *pacingName();
 void prestart(HostOpts *o);
 #ifndef _WIN32
 void logDevice();                           /* live_android.cpp: the GPU and driver, into the log */
+bool androidJniCheck(const char *where);    /* live_android.cpp: a pending Java exception, logged and cleared */
 #endif
 
 /* ---- screenshots (live_shots.cpp) ---- */

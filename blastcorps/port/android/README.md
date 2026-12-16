@@ -40,7 +40,7 @@ from API 36; RT64 only decompresses).
 
 | file | what |
 |---|---|
-| `classes.dex` | SDL2's `SDLActivity` and `BlastActivity` (`app/java`), which only names the libraries |
+| `classes.dex` | SDL2's `SDLActivity`, `BlastActivity` (`app/java`), which only names the libraries, and `StartActivity` (`app/java`), the launcher's: finds or picks the ROM (On the device) |
 | `lib/arm64-v8a/libSDL2.so` | SDL2 |
 | `lib/arm64-v8a/libmain.so` | the loader (`loader/bc_loader.c`): SDLActivity's `SDL_main` |
 | `lib/arm64-v8a/libbcgame.so` | the game: pinned game objects, the host layers, `src/live`, RT64 (static) |
@@ -132,6 +132,22 @@ Ubuntu's `qemu-user-static` package, unpacked without installing
 (`--allow-multiple-definition`), as in `libbcgame.so`.
 
 ## On the device
+
+The launcher starts `StartActivity` (`app/java`, plain Java, before SDL):
+it looks in the files folder below for a `.z64`/`.v64`/`.n64` file that is
+Blast Corps (USA) (Rev 1) (put into .z64 order as `rdram.c rom_normalise`
+does, then romCheck's SHA-1) and, if there is one, starts `BlastActivity`
+(SDL and the game) and closes. Without one it opens the system file picker
+(Storage Access Framework, `ACTION_OPEN_DOCUMENT`, any type: no storage
+permission) once; the chosen file is checked the same way and written to the
+folder as `blastcorps.z64` (.z64 order), and the game starts. A wrong file
+or a cancelled picker leaves a screen saying so with a button to pick again
+(the D-pad and A work on it); if the folder has ROM-named files the check
+doesn't accept, a "Start anyway" button hands them to the game's own check
+(romCheck also takes ROMs from the shiftable build, which the Java check
+doesn't). Later starts find the copy and go straight to the game. Copying
+the ROM into the folder by hand works as before (most file managers on the
+device can't open it on Android 11+, hence the picker).
 
 `/sdcard/Android/data/io.github.jrsegrist.blastdecorps/files` holds the ROM
 (the first `.z64`/`.v64`/`.n64` file there that is Blast Corps (USA)

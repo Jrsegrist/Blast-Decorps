@@ -2,7 +2,8 @@
 <!-- Blast Decorps for Android (port/android/README.md).  The native libraries are extracted at
      install time (extractNativeLibs): the loader opens libbcgame.so by its path to load it at its
      link address.  No permissions: the ROM, settings, saves and log live in the app's own folder
-     on the shared storage (Android/data/io.github.jrsegrist.blastdecorps/files). -->
+     on the shared storage (Android/data/io.github.jrsegrist.blastdecorps/files); the ROM gets there
+     through the system file picker (StartActivity, the Storage Access Framework) or by hand. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="io.github.jrsegrist.blastdecorps"
     android:installLocation="auto">
@@ -21,19 +22,28 @@
         android:appCategory="game"
         android:isGame="true"
         android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
+        <!-- the start: finds the ROM in the files folder, or has the user pick it with the system file
+             picker (StartActivity.java), then starts BlastActivity and closes -->
         <activity
-            android:name="io.github.jrsegrist.blastdecorps.BlastActivity"
+            android:name="io.github.jrsegrist.blastdecorps.StartActivity"
             android:label="Blast Decorps"
             android:exported="true"
-            android:screenOrientation="sensorLandscape"
-            android:launchMode="singleInstance"
-            android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
-            android:preferMinimalPostProcessing="true"
-            android:resizeableActivity="false">
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+            android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity
+            android:name="io.github.jrsegrist.blastdecorps.BlastActivity"
+            android:label="Blast Decorps"
+            android:exported="false"
+            android:screenOrientation="sensorLandscape"
+            android:launchMode="singleInstance"
+            android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
+            android:preferMinimalPostProcessing="true"
+            android:resizeableActivity="false" />
     </application>
 </manifest>

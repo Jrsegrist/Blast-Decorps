@@ -11,7 +11,9 @@ happened. The game files are not included: you need your own ROM.
 - The APK file: `BlastDecorps-<version>-debug.apk`.
 - Your own ROM of **Blast Corps (USA) (Rev 1)**, also called v1.1, as a
   `.z64`, `.v64` or `.n64` file.
-- A USB cable and a computer (Windows: File Explorer is enough).
+- A way to get both files onto the device: a USB cable and a computer
+  (Windows: File Explorer is enough), or an SD card, cloud drive or
+  download.
 
 ## 1. Allow installing the APK
 
@@ -25,26 +27,42 @@ On the device, Android asks once, when you open the APK file:
    **More details** then **Install anyway** (the build is signed with a test
    key, not a store key).
 
-## 2. Copy the APK and the ROM over USB
+## 2. Copy the APK and the ROM to the device
+
+Over USB:
 
 1. Connect the device to the computer with the USB cable.
 2. On the device, pull down the notification shade, tap the USB
    notification and choose **File transfer**.
 3. On the computer, the device shows up as a drive (Windows: in File
    Explorer under "This PC").
-4. Copy the APK anywhere, for example into `Download`. Install it (step 1).
-5. **Start the game once.** It shows a message saying where to put the ROM,
-   and creates its folder. Close the message.
-6. Copy the ROM file into the game's folder:
+4. Copy the APK and the ROM anywhere, for example both into `Download`.
+   Install the APK (step 1).
 
-   `Internal shared storage > Android > data > io.github.jrsegrist.blastdecorps > files`
+## 3. Give the game your ROM (once)
 
-   (If the computer doesn't show the `files` folder, unplug and replug the
-   cable after starting the game once; Windows sometimes needs that to see
-   new folders.)
-7. Start the game again.
+1. **Start the game.** The first time, it opens Android's file picker
+   ("Open from"). If it shows recent files only, tap the menu (☰) at the top
+   left and choose the device (or the SD card), then `Download` (or wherever
+   you put the ROM).
+2. Tap your ROM file. The game checks it is Blast Corps (USA) (Rev 1),
+   copies it into its own folder and starts. From then on it starts straight
+   away; you can delete the copy in `Download` if you like.
+3. If the file is the wrong one (another version or region, or not a ROM),
+   the game says so: tap **Choose the ROM file** and pick another. If you
+   closed the picker without choosing, the same button opens it again.
 
-## 3. Playing
+The other way, still working: copy the ROM file yourself into the game's
+own folder,
+
+`Internal shared storage > Android > data > io.github.jrsegrist.blastdecorps > files`
+
+(the folder exists once the game has been started; if the computer doesn't
+show it, unplug and replug the cable). Most file managers on the device
+can't open that folder on Android 11 and later, which is why the picker is
+there.
+
+## 4. Playing
 
 The game runs fullscreen and sideways (landscape). The built-in controls
 work as a game controller, as a pad does on the PC version: left stick to
@@ -58,7 +76,7 @@ Home button and app switching while it runs. To quit, or if it stops
 responding after you switched away, close it from the recent-apps list and
 start it again.
 
-## 4. What to send back
+## 5. What to send back
 
 After a test (whether it worked or not), copy these files from the game's
 folder (`Android/data/io.github.jrsegrist.blastdecorps/files`) to the

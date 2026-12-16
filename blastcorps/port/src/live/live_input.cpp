@@ -199,8 +199,9 @@ void InputThread::run() {
         }
 #else
         /* (Android: SDL's Java side queues the controllers' events; every millisecond) */
-        Sleep(1);
+        Sleep(paused_ ? 50 : 1);
         if (quit_) break;
+        if (paused_) continue;
         QueryPerformanceCounter(&t0);
 #endif
         SDL_JoystickUpdate();   /* the drivers' updates and device detection */

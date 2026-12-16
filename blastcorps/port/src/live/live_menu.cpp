@@ -994,6 +994,14 @@ void menuClose() {
     g_dirty.clear();
 }
 
+void menuSaveNow() {
+    if (!g_open || g_dirty.empty() || g_env.cfg->file.empty()) return;
+    const bool ok = configSave(*g_env.cfg, g_dirty);
+    host_log("live: settings menu: %u setting(s) %s %s\n", unsigned(g_dirty.size()), ok ? "saved to" : "NOT saved to",
+             g_env.cfg->file.c_str());
+    if (ok) g_dirty.clear();
+}
+
 bool menuCapturing() {
     return g_open && g_cap.action >= 0;
 }

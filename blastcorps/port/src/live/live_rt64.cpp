@@ -698,6 +698,61 @@ void openMenu() {
     live::menuOpen();
 }
 
+#ifdef __ANDROID__
+/* ---- the app in the background (Android) --------------------------------------------------
+ * Home, the app switcher, the screen going off: Android stops the app and destroys the window's surface; a
+ * new one comes when the app is back.  SDL tells the game thread so in its events and then keeps it inside
+ * SDL_PollEvent until the app is back with a surface (SDL_HINT_ANDROID_BLOCK_ON_PAUSE, its default), so
+ * the game, which runs on virtual time, simply stands still.  Before that RT64 has to let go of the
+ * surface, and afterwards it gets the new one (port patch 0011). */
+bool g_background;
+double g_backgroundSince;
+
+void appToBackground() {
+    if (g_background || g_app == nullptr) return;
+    g_background = true;
+    g_backgroundSince = secondsSince(g_tStart);
+    live::menuSaveNow();   /* (Android may end an app in the background without a word) */
+    g_input.pause(true);
+    g_app->presentQueue->suspendWindow();
+    host_log("live: the app goes to the background: the game waits, the window's surface is let go (%.0f ms; frame %u)\n",
+             (secondsSince(g_tStart) - g_backgroundSince) * 1e3, plat_frames());
+}
+
+void appToForeground() {
+    if (!g_background) return;
+    SDL_SysWMinfo wm;
+    SDL_VERSION(&wm.version);
+    ANativeWindow *nw = SDL_GetWindowWMInfo(g_window, &wm) ? wm.info.android.window : nullptr;
+    if (nw == nullptr) {   /* (closing, or gone again already: the next return, if any, has one) */
+        host_log("live: the app is back without a window surface (frame %u)\n", plat_frames());
+        return;
+    }
+    if (!g_app->presentQueue->resumeWindow(nw)) {
+        host_log("live: the app is back, but its window can't be drawn to (above; frame %u)\n", plat_frames());
+        return;
+    }
+    g_background = false;
+    g_input.pause(false);
+    if (g_audioDev != 0) SDL_ClearQueuedAudio(g_audioDev);
+    {   /* the time away is no frame time and no missed retrace */
+        std::lock_guard<std::mutex> lock(g_ft.mutex);
+        g_ft.last = -1;
+        g_ft.lastViEnter = -1;
+    }
+    g_t0.QuadPart = 0;   /* pacing: start over from the next retrace */
+    host_log("live: the app is back after %.1f s: window %dx%d (frame %u)\n", secondsSince(g_tStart) - g_backgroundSince,
+             ANativeWindow_getWidth(nw), ANativeWindow_getHeight(nw), plat_frames());
+}
+
+void appEvent(const SDL_Event &e) {
+    if (e.type == SDL_APP_DIDENTERBACKGROUND) appToBackground();
+    else if (e.type == SDL_APP_DIDENTERFOREGROUND) appToForeground();
+}
+
+void displayRatePoll();   /* (below, with the present pacing) */
+#endif
+
 void handleEvent(SDL_Event e);
 /* the kind of an event, for the long-retrace line: 0 window, 1 keyboard / text, 2 mouse, 3 controller, 4 other */
 int eventKind(Uint32 t) {
@@ -711,6 +766,9 @@ int eventKind(Uint32 t) {
 void pumpEvents() {
     /* the controllers' newest state (their thread's; never waits for SDL's controller work) */
     g_pads = g_input.latest();
+#ifdef __ANDROID__
+    displayRatePoll();
+#endif
     SDL_Event e;
     double t = secondsSince(g_tStart);
     for (bool first = true;; first = false) {
@@ -747,6 +805,9 @@ void pumpEvents() {
 void handleEvent(SDL_Event e) {
     {
         if (e.type == SDL_QUIT) shutdown(0);
+#ifdef __ANDROID__
+        appEvent(e);
+#endif
         /* a button event the controllers' thread queued after the sample this retrace took: the sample gets it
          * (the menu's combinations below read it) */
         if (e.type == SDL_CONTROLLERBUTTONDOWN || e.type == SDL_CONTROLLERBUTTONUP)
@@ -1460,6 +1521,25 @@ void applyPresentPacing() {
     }
 }
 
+#ifdef __ANDROID__
+/* each retrace: the display's refresh rate, which changes while the game runs (BlastActivity asks for the
+ * panel's highest; Android grants it a little later, and may lower it to save power) */
+void displayRatePoll() {
+    static unsigned known;
+    const unsigned hz = displayHz();
+    if (hz == 0 || hz == known) return;
+    if (known != 0) host_log("live: the display now runs at %u Hz (before: %u; frame %u)\n", hz, known, plat_frames());
+    known = hz;
+    g_app->presentQueue->displayChanged = true;
+    applyPresentPacing();
+    if (g_pacing == 2 && g_cfg.framerate != 0) {   /* (vrr: capped a little under the display's rate) */
+        configToRT64(g_app->userConfig);
+        g_app->userConfig.validate();
+        g_app->updateUserConfig(false);
+    }
+}
+#endif
+
 /* the menu changed g_cfg: apply it now where that is possible */
 void settingChanged(const live::Setting &s) {
     if (s.section == "video" && (s.key == "texture_pack" || s.key == "texture_pack_enabled")) {
@@ -1858,6 +1938,9 @@ void prestart(HostOpts *o) {
         v.toggleFullscreen = [] { setFullscreen(!g_opt.fullscreen); };
         v.quit = [](int code) { shutdown(code); };
         v.restart = restartWithoutViewer;
+#ifdef __ANDROID__
+        v.appEvent = appEvent;
+#endif
         if (strcmp(g_opt.shotDir, ".") != 0) v.shotDir = g_opt.shotDir;
         live::viewerSetup(v);
     }

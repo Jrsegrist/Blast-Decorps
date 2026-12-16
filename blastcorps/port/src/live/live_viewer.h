@@ -43,6 +43,7 @@ struct ViewerEnv {
     std::function<void(const std::string &path)> saveWindow;   /* the window's picture as a PNG */
     std::function<void()> toggleFullscreen;
     std::function<void(int code)> quit;      /* exit bc.exe */
+    std::function<void(const SDL_Event &e)> appEvent;   /* (Android) the app to the background and back */
     std::function<void()> restart;           /* start bc.exe again without the viewer, then exit */
     std::string shotDir;                     /* screenshots ("" = the exe's folder\screenshots) */
 };

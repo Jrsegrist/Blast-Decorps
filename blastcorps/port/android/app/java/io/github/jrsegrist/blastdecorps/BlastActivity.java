@@ -3,14 +3,153 @@
  * port/android/loader/bc_loader.c) and runs its SDL_main on its own thread; the loader loads the game
  * (libbcgame.so) itself, at its link address.  The game's window is fullscreen and landscape (the
  * manifest); the device's built-in controls reach the game as an SDL game controller.  StartActivity (the
- * launcher's) starts it once the ROM is in the files folder. */
+ * launcher's) starts it once the ROM is in the files folder.
+ *
+ * The display's refresh rate: Android leaves an app at 60 Hz on a faster panel unless it asks (and
+ * Android 15 and later can hold apps marked as games there).  So this asks for the panel's fastest mode at its
+ * present resolution, for the window (preferredDisplayModeId) and for the game's surface
+ * (Surface.setFrameRate).  Android switches a little later, or not at all (a power-saving setting);
+ * SDL asks for the rate only when the surface changes, so every change of the display is passed on to
+ * it here, and the game reads the rate from SDL (live_rt64.cpp displayRatePoll). */
 package io.github.jrsegrist.blastdecorps;
+
+import android.content.Context;
+import android.hardware.display.DisplayManager;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.system.Os;
+import android.util.DisplayMetrics;
+import android.util.Log;
+import android.view.Display;
+import android.view.Surface;
+import android.view.SurfaceHolder;
+import android.view.WindowManager;
 
 import org.libsdl.app.SDLActivity;
 
-public class BlastActivity extends SDLActivity {
+import java.io.FileDescriptor;
+import java.nio.charset.StandardCharsets;
+import java.util.Locale;
+
+public class BlastActivity extends SDLActivity implements DisplayManager.DisplayListener, SurfaceHolder.Callback {
+    private static final String TAG = "BlastDecorps";
+    private DisplayManager displays;
+    private int width, height;      /* the surface's size; 0: no surface */
+    private float told;             /* the rate SDL was last told */
+
     @Override
     protected String[] getLibraries() {
         return new String[] { "SDL2", "main" };
+    }
+
+    @Override
+    protected void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        if (mSurface == null) return;   /* (SDL's libraries didn't load: it shows a message) */
+        Display.Mode best = fastestMode();
+        WindowManager.LayoutParams p = getWindow().getAttributes();
+        p.preferredDisplayModeId = best.getModeId();
+        getWindow().setAttributes(p);
+        mSurface.getHolder().addCallback(this);   /* (after SDL's own: SDL knows the surface first) */
+        displays = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
+        Handler main = new Handler(Looper.getMainLooper());
+        displays.registerDisplayListener(this, main);
+        /* what came of it, into bc.log (the loader sends the standard error there once it runs) */
+        main.postDelayed(new Runnable() {
+            public void run() {
+                logDisplay();
+            }
+        }, 5000);
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (displays != null) displays.unregisterDisplayListener(this);
+        super.onDestroy();
+    }
+
+    private Display display() {
+        return getWindowManager().getDefaultDisplay();
+    }
+
+    /* the mode with the present one's resolution and the highest refresh rate */
+    private Display.Mode fastestMode() {
+        Display.Mode now = display().getMode(), best = now;
+        for (Display.Mode m : display().getSupportedModes())
+            if (m.getPhysicalWidth() == now.getPhysicalWidth() && m.getPhysicalHeight() == now.getPhysicalHeight()
+                && m.getRefreshRate() > best.getRefreshRate())
+                best = m;
+        return best;
+    }
+
+    @Override
+    public void surfaceCreated(SurfaceHolder holder) {
+    }
+
+    @Override
+    public void surfaceChanged(SurfaceHolder holder, int format, int w, int h) {
+        width = w;
+        height = h;
+        told = 0;
+        Surface s = holder.getSurface();
+        float rate = fastestMode().getRefreshRate();
+        try {
+            if (Build.VERSION.SDK_INT >= 31)
+                s.setFrameRate(rate, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT, Surface.CHANGE_FRAME_RATE_ALWAYS);
+            else if (Build.VERSION.SDK_INT >= 30)
+                s.setFrameRate(rate, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "setFrameRate(" + rate + "): " + e);
+        }
+        tellRate();
+    }
+
+    @Override
+    public void surfaceDestroyed(SurfaceHolder holder) {
+        width = height = 0;
+    }
+
+    @Override
+    public void onDisplayAdded(int id) {
+    }
+
+    @Override
+    public void onDisplayRemoved(int id) {
+    }
+
+    @Override
+    public void onDisplayChanged(int id) {
+        if (id == display().getDisplayId()) tellRate();
+    }
+
+    /* the display's rate to SDL, as SDLSurface.surfaceChanged gives it (rounded: SDL cuts 119.99 to 119) */
+    private void tellRate() {
+        float rate = Math.round(display().getRefreshRate());
+        if (width == 0 || rate == told) return;
+        told = rate;
+        DisplayMetrics m = new DisplayMetrics();
+        display().getRealMetrics(m);
+        nativeSetScreenResolution(width, height, m.widthPixels, m.heightPixels, rate);
+        onNativeResize();
+    }
+
+    private void logDisplay() {
+        StringBuilder b = new StringBuilder("android: display: ");
+        Display.Mode now = display().getMode();
+        b.append(String.format(Locale.ROOT, "mode %d, %dx%d at %.2f Hz; this app gets %.2f Hz; asked for mode %d; modes:",
+            now.getModeId(), now.getPhysicalWidth(), now.getPhysicalHeight(), now.getRefreshRate(),
+            display().getRefreshRate(), getWindow().getAttributes().preferredDisplayModeId));
+        for (Display.Mode m : display().getSupportedModes())
+            b.append(String.format(Locale.ROOT, " %d: %dx%d@%.2f", m.getModeId(), m.getPhysicalWidth(),
+                m.getPhysicalHeight(), m.getRefreshRate()));
+        b.append("; displays connected: ").append(displays.getDisplays().length).append('\n');
+        byte[] line = b.toString().getBytes(StandardCharsets.UTF_8);
+        try {
+            Os.write(FileDescriptor.err, line, 0, line.length);
+        } catch (Exception e) {
+            Log.i(TAG, b.toString());
+        }
     }
 }

@@ -29,7 +29,9 @@ set(BC_RT64_PATCH_NAMES
 #   0009  Android (Vulkan, a host DXC and file_to_c, no file dialogs, no X11)
 #   0010  presenting on Android: an R8G8B8A8 swap chain (BGRA isn't offered), the
 #         game thread asleep while RT64's queues are full, and the log of it all
+#   0011  the app in the background and back: the window's surface let go and made anew
 set(BC_RT64_ANDROID_PATCH_NAMES
     0009-android.patch
     0010-android-present.patch
+    0011-android-background.patch
 )

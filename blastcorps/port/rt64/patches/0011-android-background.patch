@@ -1,0 +1,253 @@
+RT64 port patch 0011: the app in the background and back, on Android (Blast Corps port; MIT, as RT64).
+
+Applied to the Android build's tree only (cmake/rt64_pin.cmake, BC_RT64_ANDROID_PATCH_NAMES), after 0010.
+- Android destroys a window's surface when its app goes to the background and gives it a new one when it comes
+  back. PresentQueue::suspendWindow lets go of the swap chain and the Vulkan surface, resumeWindow makes a surface
+  for the new window (plume: VulkanSwapChain::releaseWindow, replaceWindow); the device, pipelines and textures
+  all stay.
+- Waiting for a swap chain picture is no longer endless: a hidden window may never give one back.
+- A swap chain that can't be made leaves none (the retired one with its image views gone was drawn to before).
+- The display's refresh rate is asked for again when the host says it changed (PresentQueue::displayChanged).
+
+--- a/src/contrib/plume/plume_vulkan.h
++++ b/src/contrib/plume/plume_vulkan.h
+@@ -9,6 +9,7 @@
+ 
+ #include "plume_render_interface.h"
+ 
++#include <atomic>
+ #include <mutex>
+ #include <set>
+ #include <unordered_map>
+@@ -241,6 +242,7 @@
+         uint64_t currentPresentId = 0;
+         bool immediatePresentModeSupported = false;
+         bool mailboxPresentModeSupported = false;
++        std::atomic<bool> windowLost = false;   // (port patch 0011) the window is going away: acquireTexture gives up
+ 
+         VulkanSwapChain(VulkanCommandQueue *commandQueue, const RenderSwapChainDesc &desc);
+         ~VulkanSwapChain() override;
+@@ -261,6 +263,11 @@
+         void getWindowSize(uint32_t &dstWidth, uint32_t &dstHeight) const;
+         void releaseSwapChain();
+         void releaseImageViews();
++#if defined(__ANDROID__)
++        // (port patch 0011) See PresentQueue::suspendWindow and resumeWindow. Nothing may use the swap chain meanwhile.
++        void releaseWindow();
++        bool replaceWindow(RenderWindow newWindow);
++#endif
+     };
+ 
+     struct VulkanFramebuffer : RenderFramebuffer {
+--- a/src/contrib/plume/plume_vulkan.cpp
++++ b/src/contrib/plume/plume_vulkan.cpp
+@@ -2387,6 +2387,11 @@
+             return false;
+         }
+ 
++        // (port patch 0011) No window at the moment (the app is in the background).
++        if (surface == VK_NULL_HANDLE) {
++            return false;
++        }
++
+         const auto resizeStart = std::chrono::steady_clock::now();
+         getWindowSize(width, height);
+ 
+@@ -2427,6 +2432,11 @@
+         VkResult res = vkCreateSwapchainKHR(commandQueue->device->vk, &createInfo, nullptr, &vk);
+         if (res != VK_SUCCESS) {
+             fprintf(stderr, "vkCreateSwapchainKHR failed with error code 0x%X.\n", res);
++
++            // (port patch 0011) The old swap chain is retired and its image views are gone: without it isEmpty()
++            // is true, so nothing draws to it, and the next picture tries again.
++            vk = createInfo.oldSwapchain;
++            releaseSwapChain();
+             return false;
+         }
+ 
+@@ -2489,6 +2499,11 @@
+     }
+ 
+     bool VulkanSwapChain::needsResize() const {
++        // (port patch 0011) No window to ask for its size.
++        if (surface == VK_NULL_HANDLE) {
++            return true;
++        }
++
+         uint32_t windowWidth, windowHeight;
+         getWindowSize(windowWidth, windowHeight);
+         return (vk == VK_NULL_HANDLE) || (windowWidth != width) || (windowHeight != height) || (requiredPresentMode != createdPresentMode);
+@@ -2554,8 +2569,9 @@
+ #   elif defined(PLUME_SDL_VULKAN_ENABLED)
+         SDL_GetWindowSizeInPixels(desc.renderWindow, (int *)(&dstWidth), (int *)(&dstHeight));
+ #   elif defined(__ANDROID__)
+-        dstWidth = ANativeWindow_getWidth(desc.renderWindow);
+-        dstHeight = ANativeWindow_getHeight(desc.renderWindow);
++        // (port patch 0011) Negative: an error (the window's surface is gone).
++        dstWidth = uint32_t(std::max(ANativeWindow_getWidth(desc.renderWindow), 0));
++        dstHeight = uint32_t(std::max(ANativeWindow_getHeight(desc.renderWindow), 0));
+ #   elif defined(__linux__)
+         XWindowAttributes attributes;
+         XGetWindowAttributes(desc.renderWindow.display, desc.renderWindow.window, &attributes);
+@@ -2575,7 +2591,15 @@
+ 
+         VulkanCommandSemaphore *interfaceSemaphore = static_cast<VulkanCommandSemaphore *>(signalSemaphore);
+         const auto acquireStart = std::chrono::steady_clock::now();
+-        VkResult res = vkAcquireNextImageKHR(commandQueue->device->vk, vk, UINT64_MAX, interfaceSemaphore->vk, VK_NULL_HANDLE, textureIndex);
++
++        // (port patch 0011) Android may never give a picture back once the window is hidden: wait in short steps,
++        // until the window is being taken away (windowLost) or a second has passed (the caller then makes the swap
++        // chain again). A step that times out leaves the semaphore alone.
++        constexpr uint64_t acquireStep = 100000000;
++        VkResult res = VK_TIMEOUT;
++        for (uint32_t step = 0; (step < 10) && ((res == VK_TIMEOUT) || (res == VK_NOT_READY)) && !windowLost; step++) {
++            res = vkAcquireNextImageKHR(commandQueue->device->vk, vk, acquireStep, interfaceSemaphore->vk, VK_NULL_HANDLE, textureIndex);
++        }
+ 
+         // (port patch 0010) the first results, then every change of result
+         static uint32_t acquiresLogged = 0;
+@@ -2602,6 +2626,56 @@
+         }
+     }
+ 
++#if defined(__ANDROID__)
++    void VulkanSwapChain::releaseWindow() {
++        {
++            // The last presents still wait on their semaphores and use the swap chain's images.
++            const std::scoped_lock queueLock(*commandQueue->queue->mutex);
++            vkQueueWaitIdle(commandQueue->queue->vk);
++        }
++
++        releaseImageViews();
++        releaseSwapChain();
++        textures.clear();
++
++        if (surface != VK_NULL_HANDLE) {
++            vkDestroySurfaceKHR(commandQueue->device->renderInterface->instance, surface, nullptr);
++            surface = VK_NULL_HANDLE;
++        }
++
++        desc.renderWindow = nullptr;
++    }
++
++    bool VulkanSwapChain::replaceWindow(RenderWindow newWindow) {
++        assert(surface == VK_NULL_HANDLE);
++
++        VkAndroidSurfaceCreateInfoKHR surfaceCreateInfo = {};
++        surfaceCreateInfo.sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR;
++        surfaceCreateInfo.window = newWindow;
++        VkResult res = vkCreateAndroidSurfaceKHR(commandQueue->device->renderInterface->instance, &surfaceCreateInfo, nullptr, &surface);
++        if (res != VK_SUCCESS) {
++            fprintf(stderr, "vkCreateAndroidSurfaceKHR (the window after the background) failed with error code 0x%X.\n", res);
++            surface = VK_NULL_HANDLE;
++            return false;
++        }
++
++        // The same device, queue and display: the format and the modes chosen at the start stay. (Vulkan wants
++        // this asked for every surface before a swap chain is made for it.)
++        VkBool32 presentSupported = false;
++        res = vkGetPhysicalDeviceSurfaceSupportKHR(commandQueue->device->physicalDevice, commandQueue->familyIndex, surface, &presentSupported);
++        if ((res != VK_SUCCESS) || !presentSupported) {
++            fprintf(stderr, "The window after the background can't be presented to (result 0x%X).\n", res);
++            vkDestroySurfaceKHR(commandQueue->device->renderInterface->instance, surface, nullptr);
++            surface = VK_NULL_HANDLE;
++            return false;
++        }
++
++        desc.renderWindow = newWindow;
++        windowLost = false;
++        return true;
++    }
++#endif
++
+     void VulkanSwapChain::releaseImageViews() {
+         for (VulkanTexture &texture : textures) {
+             if (texture.imageView != VK_NULL_HANDLE) {
+--- a/src/hle/rt64_present_queue.cpp
++++ b/src/hle/rt64_present_queue.cpp
+@@ -15,6 +15,8 @@
+ 
+ #if defined(_WIN32)
+ #   include "plume_d3d12.h"
++#elif defined(__ANDROID__)
++#   include "plume_vulkan.h"
+ #endif
+ 
+ namespace RT64 {
+@@ -83,6 +85,39 @@
+         std::unique_lock<std::mutex> threadLock(threadMutex);
+     }
+ 
++#if defined(__ANDROID__)
++    // (port patch 0011)
++    void PresentQueue::suspendWindow() {
++        plume::VulkanSwapChain *vulkanSwapChain = static_cast<plume::VulkanSwapChain *>(ext.swapChain);
++        vulkanSwapChain->windowLost = true;
++
++        // The present thread holds this mutex while it works on a picture (and waits for its GPU work before it
++        // lets go of it). Until resumeWindow the swap chain is empty: the thread skips what it is given.
++        std::scoped_lock<std::mutex> threadLock(threadMutex);
++        swapChainFramebuffers.clear();
++        vulkanSwapChain->releaseWindow();
++
++        // A picture acquired or drawn but never shown leaves its semaphore signalled: start with new ones.
++        acquiredSemaphore = ext.device->createCommandSemaphore();
++        for (std::unique_ptr<RenderCommandSemaphore> &semaphore : drawSemaphores) {
++            semaphore = ext.device->createCommandSemaphore();
++        }
++    }
++
++    bool PresentQueue::resumeWindow(RenderWindow window) {
++        std::scoped_lock<std::mutex> threadLock(threadMutex);
++        if (!static_cast<plume::VulkanSwapChain *>(ext.swapChain)->replaceWindow(window)) {
++            return false;
++        }
++
++        // The present thread makes the swap chain at the next picture (needsResize) and starts its timer again.
++        ext.appWindow->windowHandle = window;
++        scheduleNext = Timestamp();
++        displayChanged = true;
++        return true;
++    }
++#endif
++
+     void PresentQueue::waitForPresentId(uint64_t waitId) {
+         std::unique_lock<std::mutex> presentLock(presentIdMutex);
+         presentIdCondition.wait(presentLock, [&]() {
+@@ -854,7 +889,8 @@
+                     }
+                 }
+ 
+-                if (needsResize || ext.appWindow->detectWindowMoved()) {
++                const bool askRate = displayChanged.exchange(false);   // (port patch 0011)
++                if (needsResize || askRate || ext.appWindow->detectWindowMoved()) {
+                     ext.appWindow->detectRefreshRate();
+                     ext.sharedResources->setSwapChainRate(std::min(ext.appWindow->getRefreshRate(), displayTimingRate));
+                 }
+--- a/src/hle/rt64_present_queue.h
++++ b/src/hle/rt64_present_queue.h
+@@ -117,6 +117,9 @@
+         std::atomic<uint32_t> presentsSkipped = 0;    // presents skipped (another one was waiting)
+         std::atomic<uint32_t> scheduleResyncs = 0;    // the even timer started over (a picture came over a period late)
+ 
++        // (port patch 0011) The display's refresh rate changed: ask for it again at the next picture.
++        std::atomic<bool> displayChanged = false;
++
+         PresentQueue();
+         ~PresentQueue();
+         void reset();
+@@ -141,5 +144,13 @@
+         void notifyPresentId(const Present &present);
+         void threadAdvanceBarrier();
+         void threadLoop();
++#   if defined(__ANDROID__)
++        // (port patch 0011) The app goes to the background: Android destroys the window's surface. The host calls
++        // suspendWindow before that (it waits for the present thread and the GPU, then lets go of the swap chain
++        // and the surface; pictures queued meanwhile are skipped) and resumeWindow with the new window when the
++        // app is back. From the thread that submits the display lists.
++        void suspendWindow();
++        bool resumeWindow(RenderWindow window);
++#   endif
+     };
+ };
+\ No newline at end of file

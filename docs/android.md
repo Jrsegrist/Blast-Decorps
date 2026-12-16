@@ -1,10 +1,10 @@
 # Blast Corps on Android (test build)
 
-This is the first Android build of the Blast Corps port, for a test on a
-Retroid Pocket Duo (or another recent Android handheld with a 64-bit ARM
-chip and Vulkan). It should start and show the title screen. It may not:
-the point of this build is to find out, and the log it writes tells us what
-happened. The game files are not included: you need your own ROM.
+This is a test build of the Blast Corps port for Android. It has been played
+on a Retroid Pocket Duo; other recent Android handhelds with a 64-bit ARM
+chip and Vulkan may work too, and the log the game writes tells us what
+happened if they don't. The game files are not included: you need your own
+ROM.
 
 ## What you need
 
@@ -68,13 +68,31 @@ The game runs fullscreen and sideways (landscape). The built-in controls
 work as a game controller, as a pad does on the PC version: left stick to
 drive, A as A, B (or X) as B, the triggers as Z, the shoulder buttons as L
 and R, the right stick as the C buttons, the D-pad as the D-pad, Start to
-pause. Settings (`bc.ini`), saves (`saves` folder) and the log are in the
+pause. Saves (`saves` folder), settings (`bc.ini`) and the log are in the
 same folder as the ROM.
 
-This test build doesn't yet handle being switched away from: avoid the
-Home button and app switching while it runs. To quit, or if it stops
-responding after you switched away, close it from the recent-apps list and
-start it again.
+**The settings menu: hold Select and press Start** (Back + Start on an Xbox
+pad). The game waits while it is open; the same buttons close it and save
+what you changed. Move with the D-pad, A selects, B goes back. It has, among
+others:
+
+- the picture: internal resolution, anti-aliasing, widescreen (16:9 suits
+  the Duo's screen), where the HUD sits;
+- the frame rate: **original** is the game's own 20 to 30 pictures a second,
+  **display** fills in pictures up to the screen's rate (120 on the Duo);
+- the camera: the game's own, or a free one on the right stick;
+- the frame-rate counter, sound, the controller's buttons.
+
+More pixels and more pictures a second cost battery and heat: if the game
+gets choppy, lower the resolution or the frame rate first.
+
+**Switching away** (Home, the recent-apps list, the power button): the game
+stands still and goes on where it was when you come back. It comes back
+running, not paused, so press Start before you leave in the middle of a
+level. Android may close a game left in the background for long; what the
+game had saved by then is kept.
+
+**To quit**, close it from the recent-apps list.
 
 ## 5. What to send back
 

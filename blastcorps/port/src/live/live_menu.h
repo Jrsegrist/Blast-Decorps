@@ -41,6 +41,7 @@ struct MenuEnv {
 void menuSetup(const MenuEnv &env);   /* once RT64 runs */
 void menuOpen();
 void menuClose();                     /* saves the settings it changed */
+void menuSaveNow();                   /* the same with the menu left open (the app goes to the background) */
 bool menuIsOpen();
 /* while open: every SDL event goes here first; true if the menu used it */
 bool menuEvent(SDL_Event &e);

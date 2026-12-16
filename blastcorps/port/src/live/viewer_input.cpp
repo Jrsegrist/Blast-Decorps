@@ -36,6 +36,7 @@ void windowToPixels(int wx, int wy, float &x, float &y) {
 
 void viewerEvent(SDL_Event &e) {
     if (e.type == SDL_QUIT) g_env.quit(0);
+    if (g_env.appEvent) g_env.appEvent(e);
     const bool uiMouse = uiWantsMouse() && !g_looking;
     if (g_opt.ui) uiEvent(e);
     if (e.type == SDL_CONTROLLERDEVICEADDED || e.type == SDL_CONTROLLERDEVICEREMOVED) {

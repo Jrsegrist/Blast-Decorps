@@ -30,7 +30,7 @@ Third-party code (fetched into `AB`, none in the repository or the APK
 beyond the compiled libraries): SDL2 2.32.10 (zlib licence; source release,
 SHA-256 in android.mk; its Java glue `org.libsdl.app` goes into the APK),
 RT64 at the Windows build's pin with patches 0003-0008 and the Android ones,
-0009 and 0010 (`cmake/rt64_pin.cmake`, `BC_RT64_ANDROID_PATCH_NAMES`), and RT64's
+0009 to 0011 (`cmake/rt64_pin.cmake`, `BC_RT64_ANDROID_PATCH_NAMES`), and RT64's
 submodules (its `dxc-bin` too: `dxc-linux` compiles RT64's shaders to SPIR-V
 on the build machine; nothing of DXC is in the APK). zstd's dictionary
 builder is left out of the Android build (it needs `qsort_r`, which bionic has
@@ -40,7 +40,7 @@ from API 36; RT64 only decompresses).
 
 | file | what |
 |---|---|
-| `classes.dex` | SDL2's `SDLActivity`, `BlastActivity` (`app/java`), which only names the libraries, and `StartActivity` (`app/java`), the launcher's: finds or picks the ROM (On the device) |
+| `classes.dex` | SDL2's `SDLActivity`, `BlastActivity` (`app/java`), which names the libraries and asks for the display's highest refresh rate, and `StartActivity` (`app/java`), the launcher's: finds or picks the ROM (On the device) |
 | `lib/arm64-v8a/libSDL2.so` | SDL2 |
 | `lib/arm64-v8a/libmain.so` | the loader (`loader/bc_loader.c`): SDLActivity's `SDL_main` |
 | `lib/arm64-v8a/libbcgame.so` | the game: pinned game objects, the host layers, `src/live`, RT64 (static) |
@@ -179,12 +179,38 @@ six one by one and then every 10 s. Android's Vulkan loader offers no BGRA
 format, which RT64 asks for on the other systems: the second device test was
 black for that reason.
 
+### The app in the background and back
+
+Android stops the app (Home, the app switcher, the screen off) and destroys
+the window's surface; the app gets a new one when it is back. SDL queues
+`SDL_APP_DIDENTERBACKGROUND` for the game thread and then keeps that thread
+inside `SDL_PollEvent` until the app is back with a surface, so the game
+stands still. In between (`live_rt64.cpp appToBackground`,
+`appToForeground`): the menu's changes are saved, the controller thread
+sleeps, and RT64 lets go of the swap chain and the Vulkan surface
+(`PresentQueue::suspendWindow`, patch 0011) and later makes a surface for the
+new window (`resumeWindow`); device, pipelines and textures stay. The log has
+`the app goes to the background` with the time it took (SDL's Java side waits
+at most half a second for the game thread before Android takes the surface)
+and `the app is back after N s`, then a `Vulkan swap chain N made`. If the
+game thread is later than that (a long load), presenting fails with an error
+and the swap chain is made again once there is a window.
+
+### The refresh rate
+
+Android leaves an app at 60 Hz on a faster panel unless it asks.
+`BlastActivity` asks for the fastest mode at the present resolution
+(`preferredDisplayModeId`, `Surface.setFrameRate`) and passes every change of
+the display's rate on to SDL; the game follows it (`live_rt64.cpp
+displayRatePoll`). Five seconds after the start the log gets an `android:
+display:` line with the panel's modes, the one in use and the rate the app
+gets; `the display now runs at N Hz` marks a change.
+
 ## Open (stage 1)
 
-- On the Retroid Pocket Duo the game runs (low loading, Vulkan device, sound,
-  controller); a picture with patch 0010 and its speed are still to be seen.
-- The app going to the background: SDL recreates the window's surface and
-  RT64 keeps the old one; not handled (`docs/android.md` says to avoid it).
+- On the Retroid Pocket Duo the game runs and plays well with patch 0010.
+  Patch 0011 (the background) and the 120 Hz request are not yet tested on a
+  device.
 - trace-a64 covers the game code under qemu, not the device's CPU (the same
   architecture, so the same results unless qemu is wrong), nor RT64, SDL or
   the device's timing. Still different from x86-64: FPCR.FZ also flushes

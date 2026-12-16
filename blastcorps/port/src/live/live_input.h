@@ -73,6 +73,7 @@ public:
     static constexpr double kSlowMs = 20.0;
     bool start(std::string &error);  /* waits until the controllers are first scanned; false: SDL failed */
     void stop();
+    void pause(bool on) { paused_ = on; }   /* (Android, the app in the background) no updates meanwhile */
     bool running() const { return thread_.joinable(); }
     PadSet latest();                 /* the newest sample (a copy; never waits on SDL) */
     unsigned version();              /* samples published so far */
@@ -91,7 +92,7 @@ private:
     Stats stats_;
     bool ready_ = false, failed_ = false;
     std::string error_;
-    std::atomic<bool> quit_{false};
+    std::atomic<bool> quit_{false}, paused_{false};
     void *wake_ = nullptr;           /* (an event: stop) */
 };
 

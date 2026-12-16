@@ -85,9 +85,16 @@ Android puts wherever it likes (high). The fix, as narrow as it could be:
 - **Below 4 GB**: the library's own code and data are; the fiber stacks
   (24 x 1 MB) and the low memory RT64 reads through extended addresses are
   static arrays of the library (`.bss`: no file space); the whole game runs on
-  an 8 MB stack of the library too (`host_run_low`), not on SDL's thread's
-  (high) stack. The C heap is above 4 GB, as in the Windows AddressSanitizer
-  build: only host code keeps heap blocks (`rdram.c` allows it).
+  a thread of its own whose stack is an 8 MB block of the library
+  (`host_run_low`), not on SDL's thread's (high) stack. It must be the
+  thread's real stack (`pthread_attr_setstack`), not a stack switched to:
+  Android's runtime refuses a Java call (which SDL makes for the window, the
+  cursor, message boxes, audio) when the stack pointer is below the thread's
+  stack end, and the first device test failed that way. The fiber stacks lie
+  above that stack (the check is a lower bound only), and the thread attaches
+  to Java before any fiber runs (`live_android.cpp`). The C heap is above
+  4 GB, as in the Windows AddressSanitizer build: only host code keeps heap
+  blocks (`rdram.c` allows it).
 
 ## aarch64 and Android differences, and what handles them
 

@@ -72,8 +72,8 @@ pause. Saves (`saves` folder), settings (`bc.ini`) and the log are in the
 same folder as the ROM.
 
 **The settings menu: hold Select and press Start** (Back + Start on an Xbox
-pad). The game waits while it is open; the same buttons close it and save
-what you changed. Move with the D-pad, A selects, B goes back. It has, among
+pad), or use Android's Back (button or swipe). The game waits while it is
+open; the same again closes it and saves what you changed. It has, among
 others:
 
 - the picture: internal resolution, anti-aliasing, widescreen (16:9 suits
@@ -86,13 +86,21 @@ others:
 More pixels and more pictures a second cost battery and heat: if the game
 gets choppy, lower the resolution or the frame rate first.
 
+In the menu, with the controller: the D-pad or left stick moves, A chooses
+(on a slider: A, then left and right, then A or B), B goes back and, with
+nothing open, closes the menu, L1 and R1 change the tab, the right stick
+scrolls, and holding Y tells what a setting does. With a finger: tap, drag
+up and down to scroll, drag a slider sideways, tap (?) for what a setting
+does.
+
 **Switching away** (Home, the recent-apps list, the power button): the game
 stands still and goes on where it was when you come back. It comes back
 running, not paused, so press Start before you leave in the middle of a
 level. Android may close a game left in the background for long; what the
 game had saved by then is kept.
 
-**To quit**, close it from the recent-apps list.
+**To quit**, use "Quit the game" in the settings menu, or close it from the
+recent-apps list.
 
 ## 5. What to send back
 

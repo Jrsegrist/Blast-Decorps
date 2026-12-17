@@ -16,6 +16,8 @@
 #include <cfloat>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <deque>
 #include <filesystem>
 #include <memory>
 #include <mutex>
@@ -27,6 +29,7 @@
 #include "gui/rt64_inspector.h"
 #include "hle/rt64_application.h"
 #include "imgui/imgui.h"
+#include "imgui/imgui_internal.h"   /* (the focus, what is open, scrolling a window under a finger) */
 
 #include "live_menu.h"
 
@@ -53,6 +56,11 @@ std::string g_saveNote;               /* the last save's result */
 int g_selectTab = -1;                 /* testing: open this tab on the next frame */
 float g_fontPx = 16.0f;
 CounterStats g_counter;               /* the frame-rate counter's numbers */
+/* the layout for a handheld's touch screen: the menu fills it, larger rows, each setting's name on the left, no
+ * settings that only a PC has (Android; on a PC, testing: the environment variable BC_MENU_TOUCH) */
+bool g_mobile;
+int g_tab, g_tabShown = -1;           /* the tab open now; the one whose contents were last drawn */
+bool g_padUsed;                       /* the controller was the last thing used (the focus is shown and follows) */
 
 /* a setting to save when the menu closes */
 void markDirty(const std::string &section, const std::string &key) {
@@ -73,6 +81,11 @@ bool ensureInspector() {
     if (app == nullptr || !app->device || !app->swapChain) return false;
     g_inspector = std::make_unique<RT64::Inspector>(app->device.get(), app->swapChain.get(), app->chosenGraphicsAPI,
                                                     g_env.window);
+#ifdef __ANDROID__
+    g_mobile = true;
+#else
+    g_mobile = getenv("BC_MENU_TOUCH") != nullptr;
+#endif
     ImGuiIO &io = ImGui::GetIO();
     io.IniFilename = nullptr;   /* no imgui.ini */
     io.LogFilename = nullptr;
@@ -81,6 +94,7 @@ bool ensureInspector() {
     int pw = 0, ph = 0;
     SDL_GetWindowSizeInPixels(g_env.window, &pw, &ph);
     g_fontPx = std::max(15.0f, std::min(40.0f, float(ph) / 720.0f * 22.0f));
+    if (g_mobile) g_fontPx = std::max(18.0f, std::min(72.0f, float(std::min(pw, ph)) / 720.0f * 28.0f));
     ImFontConfig fc;
     fc.OversampleH = 2;
     bool font = false;
@@ -93,6 +107,14 @@ bool ensureInspector() {
         if (GetFileAttributesA(ttf.c_str()) != INVALID_FILE_ATTRIBUTES)
             font = io.Fonts->AddFontFromFileTTF(ttf.c_str(), g_fontPx, &fc) != nullptr;
     }
+#elif defined(__ANDROID__)
+    for (const char *ttf : {"/system/fonts/Roboto-Regular.ttf", "/system/fonts/NotoSans-Regular.ttf",
+                            "/system/fonts/DroidSans.ttf"}) {
+        FILE *f = font ? nullptr : fopen(ttf, "rb");
+        if (f == nullptr) continue;
+        fclose(f);
+        font = io.Fonts->AddFontFromFileTTF(ttf, g_fontPx, &fc) != nullptr;
+    }
 #endif
     if (!font) {
         fc.SizePixels = g_fontPx;
@@ -102,55 +124,112 @@ bool ensureInspector() {
     st.WindowRounding = 6.0f;
     st.FrameRounding = 4.0f;
     st.ScaleAllSizes(g_fontPx / 15.0f);
+    if (g_mobile) {
+        const float f = g_fontPx;
+        st.WindowRounding = 0.0f;
+        st.WindowPadding = ImVec2(f * 0.8f, f * 0.4f);
+        st.FramePadding = ImVec2(f * 0.5f, f * 0.42f);
+        st.ItemSpacing = ImVec2(f * 0.5f, f * 0.32f);
+        st.ScrollbarSize = f * 0.5f;
+        st.GrabMinSize = f * 1.2f;
+        st.TouchExtraPadding = ImVec2(0.0f, f * 0.12f);
+    }
     host_log("live: settings menu ready (%s, font %.0f px)\n",
              app->chosenGraphicsAPI == RT64::UserConfiguration::GraphicsAPI::Vulkan ? "Vulkan" : "D3D12", g_fontPx);
     return true;
 }
 
 /* ---- widgets ---------------------------------------------------------------- */
+/* a setting with a value: its name is drawn right of it (ImGui's way) or, on a handheld, at the left of the row
+ * (the value then fills the row up to the "(?)").  Returns the name to give the widget */
+std::string rowLabel(const char *label) {
+    if (!g_mobile) return label;
+    const float w = ImGui::GetContentRegionAvail().x, x = ImGui::GetCursorPosX();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(label);
+    ImGui::SameLine(x + w * 0.36f);
+    ImGui::SetNextItemWidth(w * 0.64f - g_fontPx * 2.6f);
+    return std::string("##") + label;
+}
+
 bool combo(const char *label, int *value, const std::vector<std::string> &items) {
     bool changed = false;
     const char *preview = (*value >= 0 && *value < int(items.size())) ? items[*value].c_str() : "?";
-    if (ImGui::BeginCombo(label, preview)) {
+    if (ImGui::BeginCombo(rowLabel(label).c_str(), preview, g_mobile ? ImGuiComboFlags_HeightLargest : 0)) {
+        const ImVec2 sp = ImGui::GetStyle().ItemSpacing;   /* (rows a finger can hit) */
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(sp.x, g_mobile ? g_fontPx * 0.75f : sp.y));
         for (int i = 0; i < int(items.size()); i++) {
             const bool sel = i == *value;
+            ImGui::PushID(i);
             if (ImGui::Selectable(items[i].c_str(), sel)) {
                 changed = *value != i;
                 *value = i;
             }
+            ImGui::PopID();
             if (sel) ImGui::SetItemDefaultFocus();
         }
+        ImGui::PopStyleVar();
         ImGui::EndCombo();
     }
     return changed;
 }
 
+bool sliderInt(const char *label, int *v, int lo, int hi, const char *format = "%d") {
+    return ImGui::SliderInt(rowLabel(label).c_str(), v, lo, hi, format);
+}
+
+bool sliderFloat(const char *label, float *v, float lo, float hi, const char *format) {
+    return ImGui::SliderFloat(rowLabel(label).c_str(), v, lo, hi, format);
+}
+
+/* what the setting before it does: the mouse on the "(?)", a tap on it, or the controller's Y (fed as R3: feedPad)
+ * held on the setting */
 void help(const char *text) {
-    ImGui::SameLine();
+    bool show = g_padUsed && ImGui::IsItemFocused() && ImGui::IsKeyDown(ImGuiKey_GamepadR3);
+    if (g_mobile) {
+        ImGui::SameLine(ImGui::GetContentRegionMax().x - g_fontPx * 1.7f);
+        ImGui::AlignTextToFramePadding();
+    } else {
+        ImGui::SameLine();
+    }
     ImGui::TextDisabled("(?)");
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", text);
+    if (g_mobile && ImGui::IsWindowHovered()) {   /* (a finger needs more than the text's size) */
+        const ImVec2 p0 = ImGui::GetItemRectMin(), p1 = ImGui::GetItemRectMax();
+        const float m = g_fontPx * 0.4f;
+        show |= !g_padUsed && ImGui::IsMouseHoveringRect(ImVec2(p0.x - m, p0.y - m), ImVec2(p1.x + m, p1.y + m));
+    } else {
+        show |= ImGui::IsItemHovered();
+    }
+    if (show && ImGui::BeginTooltip()) {
+        ImGui::PushTextWrapPos(g_fontPx * 32.0f);
+        ImGui::TextUnformatted(text);
+        ImGui::PopTextWrapPos();
+        ImGui::EndTooltip();
+    }
 }
 
 /* ---- tabs --------------------------------------------------------------------- */
 void videoTab(Config &c) {
     bool b = c.fullscreen;
-    if (ImGui::Checkbox("Fullscreen (Alt+Enter, F11)", &b)) {
-        c.fullscreen = b;
-        markChanged("video", "fullscreen");
+    if (!g_mobile) {
+        if (ImGui::Checkbox("Fullscreen (Alt+Enter, F11)", &b)) {
+            c.fullscreen = b;
+            markChanged("video", "fullscreen");
+        }
+        int scale = int(c.scale);
+        ImGui::BeginDisabled(c.fullscreen);
+        if (sliderInt("Window size", &scale, 1, 8, "320x240 x %d")) {
+            c.scale = unsigned(scale);
+            markChanged("video", "scale");
+        }
+        ImGui::EndDisabled();
     }
-    int scale = int(c.scale);
-    ImGui::BeginDisabled(c.fullscreen);
-    if (ImGui::SliderInt("Window size", &scale, 1, 8, "320x240 x %d")) {
-        c.scale = unsigned(scale);
-        markChanged("video", "scale");
-    }
-    ImGui::EndDisabled();
     b = c.vsync;
     if (ImGui::Checkbox("Vertical sync (no tearing)", &b)) {
         c.vsync = b;
         markChanged("video", "vsync");
     }
-    {
+    if (!g_mobile) {
         /* video.present_pacing: applies at once (live_rt64.cpp applyPresentPacing) */
         int p = c.vsyncPacing ? 1 : c.pacingOther == 2 ? 2 : c.pacingOther == 3 ? 3 : 0;
         const bool d3d12 = g_env.app == nullptr ||
@@ -296,6 +375,7 @@ void videoTab(Config &c) {
         help("How the finished picture is scaled to the window.");
     }
     ImGui::TextDisabled("Texture packs: the Textures tab.");
+    if (g_mobile) return;   /* (Vulkan only) */
     ImGui::SeparatorText("Graphics card");
     int api = c.vulkan ? 1 : 0;
     if (combo("Graphics API", &api, {"Direct3D 12", "Vulkan"})) {
@@ -377,8 +457,10 @@ void texturesTab(Config &c) {
         ImGui::EndDisabled();
         ImGui::SameLine();
         if (ImGui::Button("Refresh the list")) scanPacks(c);
-        ImGui::SameLine();
-        if (ImGui::Button("Open the packs folder")) openFolder(c.dir + "packs");
+        if (!g_mobile) {
+            ImGui::SameLine();
+            if (ImGui::Button("Open the packs folder")) openFolder(c.dir + "packs");
+        }
         bool b = c.texturePackReload;
         if (ImGui::Checkbox("Reload the pack by itself when it changes", &b)) {
             c.texturePackReload = b;
@@ -386,18 +468,20 @@ void texturesTab(Config &c) {
         }
         help("Checks the pack's rt64.json (or .rtz) once a second: with bc_packtool --watch rebuilding the pack "
              "as you save your pictures, the game shows them a moment later.");
-        static char buf[1024];
-        static bool init;
-        if (!init || !ImGui::IsAnyItemActive()) {
-            snprintf(buf, sizeof buf, "%s", c.texturePack.c_str());
-            init = true;
+        if (!g_mobile) {   /* (no keyboard to type a path with) */
+            static char buf[1024];
+            static bool init;
+            if (!init || !ImGui::IsAnyItemActive()) {
+                snprintf(buf, sizeof buf, "%s", c.texturePack.c_str());
+                init = true;
+            }
+            ImGui::InputText("Pack path", buf, sizeof buf);
+            if (ImGui::IsItemDeactivatedAfterEdit() && c.texturePack != buf) {
+                c.texturePack = buf;
+                markChanged("video", "texture_pack");
+            }
+            help("Any RT64 texture pack: a folder with an rt64.json, or an .rtz file (relative to the game's folder).");
         }
-        ImGui::InputText("Pack path", buf, sizeof buf);
-        if (ImGui::IsItemDeactivatedAfterEdit() && c.texturePack != buf) {
-            c.texturePack = buf;
-            markChanged("video", "texture_pack");
-        }
-        help("Any RT64 texture pack: a folder with an rt64.json, or an .rtz file (relative to the game's folder).");
         b = c.texturePackOn;
         if (ImGui::Checkbox("Use the texture pack", &b)) {
             c.texturePackOn = b;
@@ -415,31 +499,33 @@ void texturesTab(Config &c) {
              "folder for where it was first seen (frontend, level_00 ...), and listed in index.csv. Play the parts "
              "you want to change, edit copies of the pictures (any size: 2x, 4x ...), then build a pack with "
              "bc_packtool.exe (README.txt).");
-        static char dbuf[1024];
-        static bool dinit;
-        if (!dinit || !ImGui::IsAnyItemActive()) {
-            snprintf(dbuf, sizeof dbuf, "%s", c.textureDump.c_str());
-            dinit = true;
-        }
-        ImGui::InputText("Dump folder", dbuf, sizeof dbuf);
-        if (ImGui::IsItemDeactivatedAfterEdit() && c.textureDump != dbuf && dbuf[0] != 0) {
-            c.textureDump = dbuf;
-            markChanged("video", "texture_dump");
+        if (!g_mobile) {
+            static char dbuf[1024];
+            static bool dinit;
+            if (!dinit || !ImGui::IsAnyItemActive()) {
+                snprintf(dbuf, sizeof dbuf, "%s", c.textureDump.c_str());
+                dinit = true;
+            }
+            ImGui::InputText("Dump folder", dbuf, sizeof dbuf);
+            if (ImGui::IsItemDeactivatedAfterEdit() && c.textureDump != dbuf && dbuf[0] != 0) {
+                c.textureDump = dbuf;
+                markChanged("video", "texture_dump");
+            }
         }
         const std::string st = g_env.dumpStatus ? g_env.dumpStatus() : std::string();
         ImGui::TextDisabled("%s", st.empty() ? "The dump is off." : ("Dump: " + st).c_str());
-        if (ImGui::Button("Open the dump folder")) openFolder(absPath(c, c.textureDump));
+        if (!g_mobile && ImGui::Button("Open the dump folder")) openFolder(absPath(c, c.textureDump));
     }
 }
 
 void audioTab(Config &c) {
     int v = c.volume;
-    if (ImGui::SliderInt("Volume", &v, 0, 100, "%d %%")) {
+    if (sliderInt("Volume", &v, 0, 100, "%d %%")) {
         c.volume = v;
         markChanged("audio", "volume");
     }
     bool m = c.mute;
-    if (ImGui::Checkbox("Sound off (M)", &m)) {
+    if (ImGui::Checkbox(g_mobile ? "Sound off" : "Sound off (M)", &m)) {
         c.mute = m;
         markChanged("audio", "mute");
     }
@@ -484,12 +570,12 @@ void cameraTab(Config &c) {
          "the camera instead of the C buttons. Rebind it in Controls (\"Orbit camera\" rows).");
     ImGui::BeginDisabled(c.cameraMode == 0);
     int v = c.camSensX;
-    if (ImGui::SliderInt("Turning speed", &v, 10, 300, "%d %%")) {
+    if (sliderInt("Turning speed", &v, 10, 300, "%d %%")) {
         c.camSensX = v;
         markChanged("camera", "sensitivity_x");
     }
     v = c.camSensY;
-    if (ImGui::SliderInt("Tilting speed", &v, 10, 300, "%d %%")) {
+    if (sliderInt("Tilting speed", &v, 10, 300, "%d %%")) {
         c.camSensY = v;
         markChanged("camera", "sensitivity_y");
     }
@@ -523,7 +609,7 @@ void cameraTab(Config &c) {
          "click or the middle mouse button) or start a level (the zoom is kept).");
     float f = float(c.camRecentreDelay);
     ImGui::BeginDisabled(!c.camRecentre && !(c.camRecentreOnFoot && !c.camRelativeSteering));
-    if (ImGui::SliderFloat("Delay", &f, 0.0f, 10.0f, "%.1f s")) {
+    if (sliderFloat("Delay", &f, 0.0f, 10.0f, "%.1f s")) {
         c.camRecentreDelay = f;
         markChanged("camera", "recentre_delay");
     }
@@ -556,30 +642,33 @@ void cameraTab(Config &c) {
          "it rises over or moves in front of a building that stays between it and you, calmly, and goes back "
          "after a moment once the view is clear. Strict: it moves at once, every time something is in the way.");
     float lo = float(c.camZoomMin), hi = float(c.camZoomMax);
-    if (ImGui::SliderFloat("Closest zoom", &lo, 0.2f, 1.0f, "%.2fx")) {
+    if (sliderFloat("Closest zoom", &lo, 0.2f, 1.0f, "%.2fx")) {
         c.camZoomMin = lo;
         markChanged("camera", "zoom_min");
     }
-    if (ImGui::SliderFloat("Farthest zoom", &hi, 1.0f, 5.0f, "%.2fx")) {
+    if (sliderFloat("Farthest zoom", &hi, 1.0f, 5.0f, "%.2fx")) {
         c.camZoomMax = hi;
         markChanged("camera", "zoom_max");
     }
     lo = float(c.camPitchMin);
     hi = float(c.camPitchMax);
-    if (ImGui::SliderFloat("Lowest tilt", &lo, -60.0f, 60.0f, "%.0f deg")) {
+    if (sliderFloat("Lowest tilt", &lo, -60.0f, 60.0f, "%.0f deg")) {
         c.camPitchMin = std::min(lo, float(c.camPitchMax));
         markChanged("camera", "tilt_min");
     }
-    if (ImGui::SliderFloat("Highest tilt", &hi, 0.0f, 89.0f, "%.0f deg")) {
+    if (sliderFloat("Highest tilt", &hi, 0.0f, 89.0f, "%.0f deg")) {
         c.camPitchMax = std::max(hi, float(c.camPitchMin));
         markChanged("camera", "tilt_max");
     }
-    b = c.camMouse;
-    if (ImGui::Checkbox("Mouse look", &b)) {
-        c.camMouse = b;
-        markChanged("camera", "mouse");
+    if (!g_mobile) {
+        b = c.camMouse;
+        if (ImGui::Checkbox("Mouse look", &b)) {
+            c.camMouse = b;
+            markChanged("camera", "mouse");
+        }
+        help("Hold the left or right mouse button and move the mouse to turn; the wheel zooms, the middle button "
+             "resets.");
     }
-    help("Hold the left or right mouse button and move the mouse to turn; the wheel zooms, the middle button resets.");
     ImGui::EndDisabled();
 }
 
@@ -602,11 +691,12 @@ std::vector<int> *padCombo(Config &c, int a) {
     return a == A_MENU ? &c.menuPad : a == A_FPS ? &c.fpsPad : a == A_CHEATS ? &c.cheatsPad : nullptr;
 }
 
-int g_navCooldown;   /* menu frames without ImGui's gamepad navigation (the button just bound is still held) */
+uint32_t g_padHeld;   /* controller buttons the menu doesn't hear until they are let go (the one just bound, those
+                       * that opened the menu) */
 
 void finishCapture() {
     g_cap = Capture();
-    g_navCooldown = 30;
+    g_padHeld = ~0u;
 }
 
 /* an event while capturing (the first ones belong to the click that started it) */
@@ -614,9 +704,10 @@ void captureEvent(const SDL_Event &e) {
     Config &c = *g_env.cfg;
     if (g_cap.frames < 2) return;
     const int a = g_cap.action;
+    if (e.type == SDL_MOUSEBUTTONDOWN && e.button.which == SDL_TOUCH_MOUSEID) return finishCapture();
     if (e.type == SDL_KEYDOWN && !e.key.repeat) {
         const SDL_Scancode sc = e.key.keysym.scancode;
-        if (sc == SDL_SCANCODE_ESCAPE) return finishCapture();
+        if (sc == SDL_SCANCODE_ESCAPE || sc == SDL_SCANCODE_AC_BACK) return finishCapture();
         if (sc == SDL_SCANCODE_BACKSPACE || sc == SDL_SCANCODE_DELETE) {   /* clear */
             if (g_cap.pad) {
                 if (padCombo(c, a) != nullptr) padCombo(c, a)->clear();
@@ -691,14 +782,22 @@ void resetControls(Config &c) {
         markChanged("controller", k);
 }
 
-void controlsTab(Config &c) {
-    if (g_cap.action >= 0) {
-        ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.3f, 1.0f), g_cap.pad
-                               ? (padCombo(c, g_cap.action) != nullptr
-                                      ? "Hold the controller buttons for \"%s\" together, then let go"
-                                                         : "Press a controller button, or push a stick or trigger, for \"%s\"")
-                               : "Press a key for \"%s\"",
-                           kActionLabels[g_cap.action]);
+/* what to press while a binding is being set */
+void capturePrompt(Config &c) {
+    ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.3f, 1.0f), g_cap.pad
+                           ? (padCombo(c, g_cap.action) != nullptr
+                                  ? "Hold the controller buttons for \"%s\" together, then let go"
+                                  : "Press a controller button, or push a stick or trigger, for \"%s\"")
+                           : "Press a key for \"%s\"",
+                       kActionLabels[g_cap.action]);
+}
+
+/* (a handheld: the controller's column only, and no scrolling area inside the tab's) */
+void bindingsTable(Config &c) {
+    if (g_mobile) {
+        ImGui::TextDisabled("Choose a binding, then press the new button.");
+    } else if (g_cap.action >= 0) {
+        capturePrompt(c);
         ImGui::TextDisabled("Esc: cancel   Backspace: no binding");
     } else {
         ImGui::TextDisabled("Click a binding (or select it and press A / Enter), then press the new key or button.");
@@ -706,11 +805,12 @@ void controlsTab(Config &c) {
     const float rowH = ImGui::GetFrameHeightWithSpacing();
     /* (the tab area already ends above the menu's bottom rows) */
     const float tableH = ImGui::GetContentRegionAvail().y - rowH * 5.3f;
-    if (ImGui::BeginTable("bindings", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY,
-                          ImVec2(0.0f, std::max(rowH * 4.0f, tableH)))) {
-        ImGui::TableSetupScrollFreeze(0, 1);
+    if (ImGui::BeginTable("bindings", g_mobile ? 2 : 3,
+                          ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | (g_mobile ? 0 : ImGuiTableFlags_ScrollY),
+                          ImVec2(0.0f, g_mobile ? 0.0f : std::max(rowH * 4.0f, tableH)))) {
+        if (!g_mobile) ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableSetupColumn("N64");
-        ImGui::TableSetupColumn("Keyboard");
+        if (!g_mobile) ImGui::TableSetupColumn("Keyboard");
         ImGui::TableSetupColumn("Controller");
         ImGui::TableHeadersRow();
         for (int a = 0; a < A_COUNT; a++) {
@@ -719,10 +819,12 @@ void controlsTab(Config &c) {
             ImGui::TableNextColumn();
             ImGui::AlignTextToFramePadding();
             ImGui::TextUnformatted(kActionLabels[a]);
-            ImGui::TableNextColumn();
-            std::string k = keyNames(c.keys[a]);
-            if (g_cap.action == a && !g_cap.pad) k = "...";
-            if (ImGui::Button((k.empty() ? "-" : k).append("##k").c_str(), ImVec2(-FLT_MIN, 0.0f))) g_cap = {a, false, 0, {}};
+            if (!g_mobile) {
+                ImGui::TableNextColumn();
+                std::string k = keyNames(c.keys[a]);
+                if (g_cap.action == a && !g_cap.pad) k = "...";
+                if (ImGui::Button((k.empty() ? "-" : k).append("##k").c_str(), ImVec2(-FLT_MIN, 0.0f))) g_cap = {a, false, 0, {}};
+            }
             ImGui::TableNextColumn();
             if (padBindable(a)) {
                 std::string p = padCombo(c, a) != nullptr ? menuPadNames(*padCombo(c, a)) : padNames(c.pad[a]);
@@ -736,18 +838,22 @@ void controlsTab(Config &c) {
         }
         ImGui::EndTable();
     }
+}
+
+void controlsTab(Config &c) {
+    if (!g_mobile) bindingsTable(c);
     int stick = c.padStick + 1;
     if (combo("Controller's analog stick", &stick, {"None", "Left stick (default)", "Right stick"})) {
         c.padStick = stick - 1;
         markChanged("controller", "stick");
     }
     int dz = c.deadzone;
-    if (ImGui::SliderInt("Dead zone", &dz, 0, 20000)) {
+    if (sliderInt("Dead zone", &dz, 0, 20000)) {
         c.deadzone = dz;
         markChanged("controller", "deadzone");
     }
     int sens = c.sensitivity;
-    if (ImGui::SliderInt("Stick sensitivity", &sens, 25, 200, "%d %%")) {
+    if (sliderInt("Stick sensitivity", &sens, 25, 200, "%d %%")) {
         c.sensitivity = sens;
         markChanged("controller", "sensitivity");
     }
@@ -784,17 +890,21 @@ void controlsTab(Config &c) {
             markChanged("controller", "throttle");
         }
         int tdz = c.throttleDeadzone;
-        if (ImGui::SliderInt("Trigger dead zone", &tdz, 0, 12000)) {
+        if (sliderInt("Trigger dead zone", &tdz, 0, 12000)) {
             c.throttleDeadzone = tdz;
             markChanged("controller", "throttle_deadzone");
         }
         float curve = float(c.throttleCurve);
-        if (ImGui::SliderFloat("Trigger response", &curve, 0.5f, 3.0f, "%.2f")) {
+        if (sliderFloat("Trigger response", &curve, 0.5f, 3.0f, "%.2f")) {
             c.throttleCurve = curve;
             markChanged("controller", "throttle_curve");
         }
         help("1: linear. Above 1: finer control at light pressure (2: half way is a quarter of the top speed).");
         ImGui::EndDisabled();
+    }
+    if (g_mobile) {
+        ImGui::SeparatorText("Buttons");
+        bindingsTable(c);
     }
     if (ImGui::Button("Default controls")) resetControls(c);
 }
@@ -815,7 +925,7 @@ void drawCounter() {
                                    ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav |
                                    ImGuiWindowFlags_NoMove;
     if (ImGui::Begin("##fpscounter", nullptr, flags)) {
-        ImGui::SetWindowFontScale(0.8f);
+        ImGui::SetWindowFontScale(g_mobile ? 0.65f : 0.8f);
         ImGui::Text("%.0f fps", s.shown);
         ImGui::SameLine();
         ImGui::TextDisabled("game %.0f/s", s.game);
@@ -889,73 +999,225 @@ void drawOverlay(bool notes) {
     }
 }
 
+/* the tabs, in their order (--menu-set tab=N) */
+const struct {
+    const char *name;
+    void (*build)(Config &c);
+} kTabs[] = {{"Video", videoTab}, {"Sound", audioTab}, {"Controls", controlsTab}, {"Camera", cameraTab},
+             {"Textures", texturesTab}, {"Game", gameTab}, {"Viewer", nullptr}};
+
+int tabCount() {
+    return g_env.viewerTab ? 7 : 6;
+}
+
 void build() {
     drawCounter();
     drawOverlay(false);   /* (no note over the menu) */
     Config &c = *g_env.cfg;
     ImGuiIO &io = ImGui::GetIO();
-    const ImVec2 size(std::min(io.DisplaySize.x * 0.9f, g_fontPx * 42.0f), std::min(io.DisplaySize.y * 0.9f, g_fontPx * 30.0f));
+    const ImVec2 size = g_mobile ? io.DisplaySize
+                                 : ImVec2(std::min(io.DisplaySize.x * 0.9f, g_fontPx * 42.0f),
+                                          std::min(io.DisplaySize.y * 0.9f, g_fontPx * 30.0f));
     ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSize(size, ImGuiCond_Always);
     ImGui::SetNextWindowBgAlpha(0.92f);
     if (ImGui::Begin("Blast Corps settings", nullptr,
                      ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
-                         ImGuiWindowFlags_NoSavedSettings)) {
-        /* the tabs scroll above the bottom rows (status, buttons) */
-        const float bottomH = ImGui::GetFrameHeightWithSpacing() + ImGui::GetTextLineHeightWithSpacing() * 2.0f +
-                              ImGui::GetStyle().ItemSpacing.y * 2.0f;
-        ImGui::BeginChild("tabarea", ImVec2(0.0f, -bottomH));
+                         ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar |
+                         (g_mobile ? ImGuiWindowFlags_NoTitleBar : 0))) {
+        const bool appearing = ImGui::IsWindowAppearing();
         if (ImGui::BeginTabBar("tabs")) {
-            auto flags = [](int i) { return g_selectTab == i ? ImGuiTabItemFlags_SetSelected : 0; };
-            if (ImGui::BeginTabItem("Video", nullptr, flags(0))) {
-                videoTab(c);
-                ImGui::EndTabItem();
-            }
-            if (ImGui::BeginTabItem("Sound", nullptr, flags(1))) {
-                audioTab(c);
-                ImGui::EndTabItem();
-            }
-            if (ImGui::BeginTabItem("Controls", nullptr, flags(2))) {
-                controlsTab(c);
-                ImGui::EndTabItem();
-            }
-            if (ImGui::BeginTabItem("Camera", nullptr, flags(3))) {
-                cameraTab(c);
-                ImGui::EndTabItem();
-            }
-            if (ImGui::BeginTabItem("Textures", nullptr, flags(4))) {
-                texturesTab(c);
-                ImGui::EndTabItem();
-            }
-            if (ImGui::BeginTabItem("Game", nullptr, flags(5))) {
-                gameTab(c);
-                ImGui::EndTabItem();
-            }
-            if (g_env.viewerTab && ImGui::BeginTabItem("Viewer", nullptr, flags(6))) {
-                g_env.viewerTab();
-                ImGui::EndTabItem();
-            }
+            for (int i = 0; i < tabCount(); i++)
+                if (ImGui::BeginTabItem(kTabs[i].name, nullptr, g_selectTab == i ? ImGuiTabItemFlags_SetSelected : 0)) {
+                    g_tab = i;
+                    ImGui::EndTabItem();
+                }
             g_selectTab = -1;
             ImGui::EndTabBar();
         }
-        ImGui::EndChild();
-        /* bottom rows */
+        /* the tab's settings scroll above the bottom rows (status, buttons); the controller's focus moves freely
+         * between them, the tabs and the buttons (NavFlattened) */
+        const int lines = g_mobile ? 1 : 3;
         const float line = ImGui::GetTextLineHeightWithSpacing();
-        ImGui::SetCursorPosY(ImGui::GetWindowHeight() - ImGui::GetFrameHeightWithSpacing() - line * 2.0f -
-                             ImGui::GetStyle().WindowPadding.y - ImGui::GetStyle().ItemSpacing.y);
+        const float bottomH = ImGui::GetFrameHeightWithSpacing() + line * float(lines) + ImGui::GetStyle().ItemSpacing.y;
+        ImGui::BeginChild("tabarea", ImVec2(0.0f, -bottomH), 0, ImGuiWindowFlags_NavFlattened);
+        if (appearing || g_tabShown != g_tab) {
+            /* another tab: from its top, and with the controller straight at its first setting */
+            ImGui::SetScrollY(0.0f);
+            if (g_padUsed) {
+                ImGuiWindow *w = ImGui::GetCurrentWindow();
+                ImGui::FocusWindow(w);
+                ImGui::NavInitWindow(w, true);
+                GImGui->NavDisableHighlight = false;
+            }
+            g_tabShown = g_tab;
+        }
+        if (kTabs[g_tab].build != nullptr) kTabs[g_tab].build(c);
+        else if (g_env.viewerTab) g_env.viewerTab();
+        ImGui::EndChild();
         ImGui::Separator();
-        if (g_env.status) ImGui::TextDisabled("%s", g_env.status().c_str());
-        if (c.file.empty()) ImGui::TextDisabled("Changes last until the game closes (no settings file: --no-config).");
-        else if (!g_saveNote.empty()) ImGui::TextDisabled("%s; changes are saved when the menu closes.", g_saveNote.c_str());
-        else ImGui::TextDisabled("Changes apply now and are saved to bc.ini when the menu closes.");
+        const bool pads = g_env.padNames && !g_env.padNames().empty();
+        if (g_mobile) {
+            if (g_cap.action >= 0) {
+                capturePrompt(c);
+                ImGui::SameLine();
+                ImGui::TextDisabled("(tap: cancel)");
+            } else {
+                ImGui::TextDisabled("A: choose    B: back    L1 / R1: tabs    Y: what it does    or tap and drag");
+            }
+        } else {
+            if (g_env.status) ImGui::TextDisabled("%s", g_env.status().c_str());
+            if (c.file.empty()) ImGui::TextDisabled("Changes last until the game closes (no settings file: --no-config).");
+            else if (!g_saveNote.empty()) ImGui::TextDisabled("%s; changes are saved when the menu closes.", g_saveNote.c_str());
+            else ImGui::TextDisabled("Changes apply now and are saved to bc.ini when the menu closes.");
+            ImGui::TextDisabled("%s", pads ? "Controller: A choose, B back, LB / RB tabs, hold Y for what a setting does"
+                                           : "Keyboard: arrows move, Space chooses, Esc closes");
+        }
         if (ImGui::Button("Back to the game")) menuClose();
         ImGui::SameLine();
         if (ImGui::Button("Quit the game") && g_env.quit) {
             menuClose();
             g_env.quit();
         }
+        if (g_mobile && g_env.status) {
+            ImGui::SameLine();
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextDisabled("%s", g_env.status().c_str());
+        }
     }
     ImGui::End();
+}
+
+/* ---- fingers --------------------------------------------------------------------
+ * SDL turns the first finger into a mouse.  ImGui doesn't scroll by dragging its contents, and a press it hears at
+ * once would already change a slider the finger only meant to push along, so a finger is told apart here first:
+ *  - let go where it came down: a tap, a click there;
+ *  - moved mostly up or down: the area under it scrolls with it (and runs on a little), no click;
+ *  - moved sideways, or held still: pressed and dragged (sliders).
+ * The position always goes to ImGui before the button. */
+struct Touch {
+    enum { None, Down, Press, Scroll } phase = None;
+    float x0 = 0, y0 = 0;        /* where it came down, in the picture's pixels */
+    float x = 0, y = 0;          /* now */
+    float moved = 0;             /* scrolling: since the last frame */
+    float speed = 0;             /* ... a frame, as it runs on */
+    Uint64 t0 = 0;
+    ImGuiID window = 0;          /* what scrolls */
+};
+Touch g_touch;
+bool g_touchUsed;                /* fingers, not a mouse: the pointer stays where the last one came down */
+
+/* window points (SDL's) -> the picture's pixels (ImGui's) */
+ImVec2 toPixels(int x, int y) {
+    int ww = 0, wh = 0, pw = 0, ph = 0;
+    SDL_GetWindowSize(g_env.window, &ww, &wh);
+    SDL_GetWindowSizeInPixels(g_env.window, &pw, &ph);
+    if (ww <= 0 || wh <= 0) return ImVec2(float(x), float(y));
+    return ImVec2(float(x) * float(pw) / float(ww), float(y) * float(ph) / float(wh));
+}
+
+void touchPress() {
+    ImGui::GetIO().AddMouseButtonEvent(0, true);
+    g_touch.phase = Touch::Press;
+}
+
+/* a mouse event that is a finger's */
+void touchEvent(const SDL_Event &e) {
+    ImGuiIO &io = ImGui::GetIO();
+    const bool motion = e.type == SDL_MOUSEMOTION;
+    const ImVec2 p = motion ? toPixels(e.motion.x, e.motion.y) : toPixels(e.button.x, e.button.y);
+    io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);
+    g_touchUsed = true;
+    g_padUsed = false;
+    Touch &t = g_touch;
+    if (e.type == SDL_MOUSEBUTTONDOWN) {
+        if (t.phase == Touch::Press) io.AddMouseButtonEvent(0, false);
+        t = Touch();
+        t.phase = Touch::Down;
+        t.x0 = t.x = p.x, t.y0 = t.y = p.y;
+        t.t0 = SDL_GetTicks64();
+        io.AddMousePosEvent(p.x, p.y);
+    } else if (motion) {
+        if (t.phase == Touch::Down) {
+            const float dx = std::abs(p.x - t.x0), dy = std::abs(p.y - t.y0);
+            if (std::max(dx, dy) < g_fontPx * 0.4f) return;
+            if (dy >= dx) t.phase = Touch::Scroll;
+            else touchPress();
+        }
+        if (t.phase == Touch::Scroll) t.moved += p.y - t.y;
+        else if (t.phase == Touch::Press) io.AddMousePosEvent(p.x, p.y);
+        t.x = p.x, t.y = p.y;
+    } else {
+        if (t.phase == Touch::Down) touchPress();
+        if (t.phase == Touch::Press) io.AddMouseButtonEvent(0, false);
+        t.phase = Touch::None;   /* (after scrolling it runs on: touchFrame) */
+    }
+}
+
+/* each menu frame, after ImGui knows what is under the finger */
+void touchFrame() {
+    ImGuiContext &g = *GImGui;
+    Touch &t = g_touch;
+    if (t.phase == Touch::Down && SDL_GetTicks64() - t.t0 > 350) touchPress();
+    if (t.phase == Touch::Scroll && t.window == 0) {
+        ImGuiWindow *w = g.HoveredWindow;
+        while (w != nullptr && w->ScrollMax.y <= 0 && w->ParentWindow != nullptr && (w->Flags & ImGuiWindowFlags_Popup) == 0)
+            w = w->ParentWindow;
+        if (w != nullptr && w->ScrollMax.y > 0) t.window = w->ID;
+    }
+    if (t.phase == Touch::Scroll) {
+        t.speed = t.speed * 0.5f + t.moved * 0.5f;
+    } else if (t.phase == Touch::None && std::abs(t.speed) > 0.5f) {
+        t.moved += t.speed;
+        t.speed *= 0.93f;
+    } else {
+        t.speed = 0;
+    }
+    if (t.moved != 0 && t.window != 0)
+        if (ImGuiWindow *w = ImGui::FindWindowByID(t.window)) {
+            const float y = std::max(0.0f, std::min(w->ScrollMax.y, w->Scroll.y - t.moved));
+            ImGui::SetScrollY(w, y);
+        }
+    t.moved = 0;
+}
+
+/* testing (--menu-set pad= / tap= / drag=): steps played one after another, some frames each */
+struct TestStep {
+    uint32_t buttons = 0;
+    int x = -1, y0 = 0, y1 = 0;   /* a finger down at x, y0 (window points), let go at y1 */
+};
+std::deque<TestStep> g_test;
+uint32_t g_testHold;              /* hold=: held from then on */
+int g_testFrame;
+
+void testPush(Uint32 type, int x, int y) {
+    SDL_Event e = {};
+    e.type = type;
+    if (type == SDL_MOUSEMOTION) {
+        e.motion.which = SDL_TOUCH_MOUSEID;
+        e.motion.x = x, e.motion.y = y;
+    } else {
+        e.button.which = SDL_TOUCH_MOUSEID;
+        e.button.button = SDL_BUTTON_LEFT;
+        e.button.x = x, e.button.y = y;
+    }
+    SDL_PushEvent(&e);
+}
+
+uint32_t testFrame() {
+    if (g_test.empty()) return g_testHold;
+    const TestStep s = g_test.front();
+    const int n = g_testFrame++;
+    if (s.x >= 0) {
+        if (n == 0) testPush(SDL_MOUSEBUTTONDOWN, s.x, s.y0);
+        else if (n <= 5 && s.y1 != s.y0) testPush(SDL_MOUSEMOTION, s.x, s.y0 + (s.y1 - s.y0) * n / 5);
+        else if (n == 6) testPush(SDL_MOUSEBUTTONUP, s.x, s.y1);
+    }
+    if (n >= (s.x >= 0 ? 12 : 8)) {
+        g_test.pop_front();
+        g_testFrame = 0;
+    }
+    return n < 4 ? s.buttons : 0;
 }
 
 }  // namespace
@@ -971,6 +1233,9 @@ bool menuIsOpen() {
 void menuOpen() {
     if (g_open || !ensureInspector()) return;
     g_open = true;
+    g_tabShown = -1;
+    g_touch = Touch();
+    g_padHeld = ~0u;   /* (the buttons that opened it) */
     g_dirty.clear();
     scanPacks(*g_env.cfg);
     SDL_ShowCursor(SDL_ENABLE);
@@ -1012,7 +1277,18 @@ bool menuEvent(SDL_Event &e) {
         captureEvent(e);
         return true;
     }
-    /* (the mouse position comes from menuFrame, in pixels) */
+    const bool button = e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP;
+    if ((button && e.button.which == SDL_TOUCH_MOUSEID) || (e.type == SDL_MOUSEMOTION && e.motion.which == SDL_TOUCH_MOUSEID)) {
+        touchEvent(e);
+        return true;
+    }
+    if (button || e.type == SDL_MOUSEMOTION) g_touchUsed = g_padUsed = false;
+    if (button) {   /* (where it was pressed, before the press: the position menuFrame gives comes after it) */
+        const ImVec2 p = toPixels(e.button.x, e.button.y);
+        ImGui::GetIO().AddMouseSourceEvent(ImGuiMouseSource_Mouse);
+        ImGui::GetIO().AddMousePosEvent(p.x, p.y);
+    }
+    /* (otherwise the mouse position comes from menuFrame, in pixels) */
     if (e.type != SDL_MOUSEMOTION) g_inspector->handleSdlEvent(&e);
     return true;
 }
@@ -1022,6 +1298,7 @@ bool menuEvent(SDL_Event &e) {
  * backend draws in DisplaySize units (it ignores DisplayFramebufferScale),
  * so the menu works in pixels and the mouse is scaled to them */
 static void feedPad();   /* (the viewer's panels: the controller's state as ImGui gamepad keys) */
+static void feedKeys(uint32_t buttons, const int16_t *axes);
 namespace {
 /* the backends' new frame, in the swap chain's pixels (see menuFrame) */
 void newFrame(bool mouse) {
@@ -1080,14 +1357,51 @@ void counterFrame() {
     g_visible = true;
 }
 
+/* the controller in the menu: ImGui's navigation, with the left stick as the D-pad too, the right stick scrolling,
+ * the shoulders switching tabs and B closing the menu when there is nothing left to go back from.  false: close */
+static bool menuPad() {
+    ImGuiContext &g = *GImGui;
+    uint32_t b = 0;
+    int16_t axes[SDL_CONTROLLER_AXIS_MAX] = {};
+    if (g_env.padState) g_env.padState(b, axes);
+    b |= testFrame();
+    auto bit = [](int button) { return 1u << button; };
+    if (axes[SDL_CONTROLLER_AXIS_LEFTX] < -16000) b |= bit(SDL_CONTROLLER_BUTTON_DPAD_LEFT);
+    if (axes[SDL_CONTROLLER_AXIS_LEFTX] > 16000) b |= bit(SDL_CONTROLLER_BUTTON_DPAD_RIGHT);
+    if (axes[SDL_CONTROLLER_AXIS_LEFTY] < -16000) b |= bit(SDL_CONTROLLER_BUTTON_DPAD_UP);
+    if (axes[SDL_CONTROLLER_AXIS_LEFTY] > 16000) b |= bit(SDL_CONTROLLER_BUTTON_DPAD_DOWN);
+    static uint32_t last;
+    if (g_cap.action >= 0) g_padHeld = ~0u;   /* (a binding is being set: nothing until it is, and it is let go) */
+    g_padHeld &= b;
+    b &= ~g_padHeld;
+    const uint32_t pressed = b & ~last;
+    last = b;
+    if (b != 0) g_padUsed = true;
+    const bool inside = g.OpenPopupStack.Size != 0 || g.ActiveId != 0;   /* a list is open, a slider held */
+    if (!inside) {
+        if (pressed & bit(SDL_CONTROLLER_BUTTON_B)) return false;
+        const int n = tabCount();
+        if (pressed & bit(SDL_CONTROLLER_BUTTON_LEFTSHOULDER)) g_selectTab = (g_tab + n - 1) % n;
+        if (pressed & bit(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) g_selectTab = (g_tab + 1) % n;
+    }
+    /* for ImGui: its X (the window list) and Y (typing a slider's value) stay out, Y is R3 (help()); its left
+     * stick scrolls, so it gets the right one; the shoulders are its slow / fast only on a slider */
+    uint32_t to = b & ~(bit(SDL_CONTROLLER_BUTTON_X) | bit(SDL_CONTROLLER_BUTTON_Y) | bit(SDL_CONTROLLER_BUTTON_RIGHTSTICK));
+    if (b & bit(SDL_CONTROLLER_BUTTON_Y)) to |= bit(SDL_CONTROLLER_BUTTON_RIGHTSTICK);
+    if (!inside) to &= ~(bit(SDL_CONTROLLER_BUTTON_LEFTSHOULDER) | bit(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER));
+    int16_t ax[SDL_CONTROLLER_AXIS_MAX] = {};
+    if (g_cap.action < 0) ax[SDL_CONTROLLER_AXIS_LEFTY] = axes[SDL_CONTROLLER_AXIS_RIGHTY];
+    feedKeys(to, ax);
+    return true;
+}
+
 void menuFrame() {
     if (!g_open || !g_inspector) return;
     std::lock_guard<std::mutex> lock(g_inspector->frameMutex);
     ImGuiIO &io = ImGui::GetIO();
     if (g_cap.action >= 0) g_cap.frames++;
-    if (g_navCooldown > 0) g_navCooldown--;
-    if (g_cap.action >= 0 || g_navCooldown > 0) io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableGamepad;
-    else io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
+    /* (the controller comes from menuPad below, not from ImGui's own backend) */
+    io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableGamepad;
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;   /* (the viewer's frames turn it off) */
     ImGui_ImplSDL2_NewFrame();
     if (g_inspector->graphicsAPI == RT64::UserConfiguration::GraphicsAPI::Vulkan) ImGui_ImplVulkan_NewFrame();
@@ -1099,12 +1413,21 @@ void menuFrame() {
         io.DisplaySize = ImVec2(float(pw), float(ph));
         io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
         int mx, my;
-        if (SDL_GetMouseFocus() == g_env.window) {
+        if (g_touchUsed) {   /* (scrolling: where it came down; again here as ImGui's backend may have put the mouse's) */
+            const bool at = g_touch.phase == Touch::Press;
+            io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);
+            io.AddMousePosEvent(at ? g_touch.x : g_touch.x0, at ? g_touch.y : g_touch.y0);
+        } else if (SDL_GetMouseFocus() == g_env.window) {
             SDL_GetMouseState(&mx, &my);
             io.AddMousePosEvent(float(mx) * pw / ww, float(my) * ph / wh);
         }
     }
+    if (!menuPad()) {   /* (B closed it) */
+        menuClose();
+        return;
+    }
     ImGui::NewFrame();
+    touchFrame();
     build();
     ImGui::Render();
     g_visible = g_open;
@@ -1132,7 +1455,10 @@ void uiPadState(uint32_t buttons, const int16_t axes[SDL_CONTROLLER_AXIS_MAX]) {
  * them only with the menu open).  The navigation flag is set after the backend's frame so the backend never feeds
  * the same buttons too (a press seen twice moved two items, an A toggled twice) */
 static void feedPad() {
-    if (!g_uiPadNav) return;
+    if (g_uiPadNav) feedKeys(g_uiPadButtons, g_uiPadAxes);
+}
+
+static void feedKeys(uint32_t buttons, const int16_t *axes) {
     ImGuiIO &io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
     io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
@@ -1147,9 +1473,9 @@ static void feedPad() {
                     {ImGuiKey_GamepadDpadUp, SDL_CONTROLLER_BUTTON_DPAD_UP}, {ImGuiKey_GamepadDpadDown, SDL_CONTROLLER_BUTTON_DPAD_DOWN},
                     {ImGuiKey_GamepadL1, SDL_CONTROLLER_BUTTON_LEFTSHOULDER}, {ImGuiKey_GamepadR1, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER},
                     {ImGuiKey_GamepadL3, SDL_CONTROLLER_BUTTON_LEFTSTICK}, {ImGuiKey_GamepadR3, SDL_CONTROLLER_BUTTON_RIGHTSTICK}};
-    for (const auto &b : kPadKeys) io.AddKeyEvent(b.key, (g_uiPadButtons >> b.button) & 1);
+    for (const auto &b : kPadKeys) io.AddKeyEvent(b.key, (buttons >> b.button) & 1);
     auto analog = [&](ImGuiKey key, int axis, float v0, float v1) {
-        float v = (float(g_uiPadAxes[axis]) - v0) / (v1 - v0);
+        float v = (float(axes[axis]) - v0) / (v1 - v0);
         v = v < 0 ? 0 : v > 1 ? 1 : v;
         io.AddKeyAnalogEvent(key, v > 0.1f, v);
     };
@@ -1205,8 +1531,36 @@ float uiFontPx() {
     return g_fontPx;
 }
 
+bool menuTestBusy() {
+    return g_open && !g_test.empty();
+}
+
 bool menuTestSet(const std::string &spec) {
     if (!g_open) return false;
+    /* pad=BUTTON (SDL's names: a, b, dpdown, rightshoulder ...): pressed and let go; tap=X,Y and drag=X,Y0,Y1: a
+     * finger, in window points.  Played in their order after the other settings */
+    if (spec.rfind("pad=", 0) == 0) {
+        const SDL_GameControllerButton b = SDL_GameControllerGetButtonFromString(spec.c_str() + 4);
+        if (b == SDL_CONTROLLER_BUTTON_INVALID) return false;
+        TestStep s;
+        s.buttons = 1u << b;
+        g_test.push_back(s);
+        return true;
+    }
+    if (spec.rfind("hold=", 0) == 0) {   /* (after the steps) */
+        const SDL_GameControllerButton b = SDL_GameControllerGetButtonFromString(spec.c_str() + 5);
+        if (b == SDL_CONTROLLER_BUTTON_INVALID) return false;
+        g_testHold |= 1u << b;
+        return true;
+    }
+    if (spec.rfind("tap=", 0) == 0 || spec.rfind("drag=", 0) == 0) {
+        TestStep s;
+        const int n = sscanf(spec.c_str() + spec.find('=') + 1, "%d,%d,%d", &s.x, &s.y0, &s.y1);
+        if (n < 2) return false;
+        if (n == 2) s.y1 = s.y0;
+        g_test.push_back(s);
+        return true;
+    }
     /* tab=N: show that tab; presskey=ACTION:KEY: bind a key the way a player
      * does (start the capture, then a key press arrives as an SDL event) */
     if (spec.rfind("tab=", 0) == 0) {

@@ -10,7 +10,11 @@
  * present resolution, for the window (preferredDisplayModeId) and for the game's surface
  * (Surface.setFrameRate).  Android switches a little later, or not at all (a power-saving setting);
  * SDL asks for the rate only when the surface changes, so every change of the display is passed on to
- * it here, and the game reads the rate from SDL (live_rt64.cpp displayRatePoll). */
+ * it here, and the game reads the rate from SDL (live_rt64.cpp displayRatePoll).
+ *
+ * Back (the button or the gesture) opens and closes the game's settings menu, which has a button to quit,
+ * instead of leaving the game: the game gets it as the key SDL calls AC Back.  Android 16 hands Back to apps
+ * made for it only as a callback; before that it is a key, which SDL passes on itself. */
 package io.github.jrsegrist.blastdecorps;
 
 import android.content.Context;
@@ -23,9 +27,12 @@ import android.system.Os;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.Display;
+import android.view.KeyEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.WindowManager;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 
 import org.libsdl.app.SDLActivity;
 
@@ -52,6 +59,14 @@ public class BlastActivity extends SDLActivity implements DisplayManager.Display
         WindowManager.LayoutParams p = getWindow().getAttributes();
         p.preferredDisplayModeId = best.getModeId();
         getWindow().setAttributes(p);
+        if (Build.VERSION.SDK_INT >= 33)
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                new OnBackInvokedCallback() {
+                    public void onBackInvoked() {
+                        onNativeKeyDown(KeyEvent.KEYCODE_BACK);
+                        onNativeKeyUp(KeyEvent.KEYCODE_BACK);
+                    }
+                });
         mSurface.getHolder().addCallback(this);   /* (after SDL's own: SDL knows the surface first) */
         displays = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
         Handler main = new Handler(Looper.getMainLooper());

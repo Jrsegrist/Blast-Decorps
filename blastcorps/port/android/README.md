@@ -206,11 +206,24 @@ displayRatePoll`). Five seconds after the start the log gets an `android:
 display:` line with the panel's modes, the one in use and the rate the app
 gets; `the display now runs at N Hz` marks a change.
 
+### The settings menu
+
+`live_menu.cpp` lays the menu out for a handheld on Android (`g_mobile`): the
+whole screen, larger rows and font (Android's Roboto), no PC-only settings.
+SDL turns the first finger into a mouse; `touchEvent` tells taps, scrolling
+and sliding apart before ImGui hears a press, and always gives it the
+position first (before, a tap's press arrived at the previous tap's place: a
+list closed instead of taking the choice). Back reaches the game as
+`SDL_SCANCODE_AC_BACK` (`BlastActivity`; a callback on Android 16) and opens
+or closes the menu. To see it on a PC: bc.exe with the environment variable
+`BC_MENU_TOUCH=1`; `--menu-set pad=`, `tap=` and `drag=` play inputs for a
+`--menu-shot` picture.
+
 ## Open (stage 1)
 
 - On the Retroid Pocket Duo the game runs and plays well with patch 0010.
-  Patch 0011 (the background) and the 120 Hz request are not yet tested on a
-  device.
+  Patch 0011 (the background), the 120 Hz request, and the menu's touch
+  layout and Back are not yet tested on a device.
 - trace-a64 covers the game code under qemu, not the device's CPU (the same
   architecture, so the same results unless qemu is wrong), nor RT64, SDL or
   the device's timing. Still different from x86-64: FPCR.FZ also flushes

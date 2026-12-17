@@ -3,7 +3,11 @@
  * menu key (F1) or the controller's menu buttons (Back+Start).  The game
  * stays paused while it is open.  It edits the Config (bc.ini's settings);
  * live_rt64.cpp applies each change at once (MenuEnv::changed) and the menu
- * writes the settings it changed to bc.ini when it closes. */
+ * writes the settings it changed to bc.ini when it closes.
+ * The controller works all of it: D-pad or left stick to move, A to choose,
+ * B back (and out of the menu), the shoulders for the tabs, Y for what a
+ * setting does, the right stick to scroll.  On Android it fills the screen,
+ * with larger rows, and fingers tap and scroll it. */
 #ifndef LIVE_MENU_H
 #define LIVE_MENU_H
 
@@ -36,6 +40,8 @@ struct MenuEnv {
     std::function<unsigned()> msaaSupported;               /* MSAA sample counts possible (mask: 2, 4, 8) */
     std::function<std::string()> cheatsStatus;             /* the debug cheats and where the game saves now */
     std::function<void()> viewerTab;                       /* the Viewer tab's contents (live_viewer.cpp) */
+    /* every connected controller's state now, merged (a bit per SDL_GameControllerButton; the axes) */
+    std::function<void(uint32_t &, int16_t[SDL_CONTROLLER_AXIS_MAX])> padState;
 };
 
 void menuSetup(const MenuEnv &env);   /* once RT64 runs */
@@ -56,6 +62,7 @@ void menuShutdown();
 /* testing (--menu-set): change "section.key=value" as the open menu would
  * (applied now, saved when the menu closes) */
 bool menuTestSet(const std::string &spec);
+bool menuTestBusy();                  /* its pad= / tap= / drag= steps are still being played */
 
 /* The frame-rate counter: a small box in a corner of the window, drawn by
  * the same overlay as the menu (and with it while the menu is open).  Off,

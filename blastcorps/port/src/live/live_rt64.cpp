@@ -113,7 +113,10 @@
  *     --menu-shot F     open the settings menu at frame F, save its picture
  *                       (menu_FFFFFFF.png) and close it again (testing)
  *     --menu-set S.K=V  in that menu, change a setting as a player would (applied
- *                       at once, written to bc.ini when the menu closes)
+ *                       at once, written to bc.ini when the menu closes); also tab=N, and
+ *                       played one after another before the picture: pad=BUTTON (a, b, dpdown,
+ *                       rightshoulder ...), hold=BUTTON (after them), tap=X,Y and drag=X,Y0,Y1 (a finger, window points).
+ *                       The environment variable BC_MENU_TOUCH=1: the menu as on Android
  *     --viewer [LEVEL]  the level and model viewer (live_viewer.h), on LEVEL (default 0)
  *     --viewer-test S   (testing) a script of viewer actions, "OP;OP;..." (viewer_script.cpp runTestOp)
  *     --viewer-open F   (testing) open the viewer over the game at frame F
@@ -844,7 +847,7 @@ void handleEvent(SDL_Event e) {
              * controller's menu buttons; fullscreen still switches */
             if (e.type == SDL_KEYDOWN && !e.key.repeat) {
                 const SDL_Scancode sc = e.key.keysym.scancode;
-                if (sc == SDL_SCANCODE_ESCAPE || isKey(live::A_MENU, sc)) {
+                if (sc == SDL_SCANCODE_ESCAPE || sc == SDL_SCANCODE_AC_BACK || isKey(live::A_MENU, sc)) {
                     live::menuClose();
                     return;
                 }
@@ -874,7 +877,7 @@ void handleEvent(SDL_Event e) {
             const SDL_Scancode sc = e.key.keysym.scancode;
             if (sc == SDL_SCANCODE_F11 || (sc == SDL_SCANCODE_RETURN && (e.key.keysym.mod & KMOD_ALT) != 0)) {
                 setFullscreen(!g_opt.fullscreen);
-            } else if (isKey(live::A_MENU, sc)) {
+            } else if (isKey(live::A_MENU, sc) || sc == SDL_SCANCODE_AC_BACK) {   /* (Android's Back) */
                 openMenu();
             } else if (isKey(live::A_FPS, sc)) {
                 counterCycle();
@@ -1081,13 +1084,14 @@ void runMenu(unsigned shotFrame) {
         g_ft.suspended = true;
     }
     g_app->state->debuggerInspector.paused = true;
+    unsigned idle = 0;   /* (--menu-shot) frames since its steps were played */
     for (unsigned n = 0; live::menuIsOpen(); n++) {
         if (shotFrame != 0 && n == 2)
             for (const std::string &s : g_opt.menuSets)
                 if (!live::menuTestSet(s)) host_log("live: --menu-set %s: not understood\n", s.c_str());
         live::menuFrame();
         g_app->updateScreen();
-        if (shotFrame != 0 && n == 30) {
+        if (shotFrame != 0 && n >= 30 && !live::menuTestBusy() && ++idle == 12) {
             char name[32];
             snprintf(name, sizeof name, "menu_%07u", shotFrame);
             saveWindow(name);
@@ -1925,6 +1929,13 @@ void prestart(HostOpts *o) {
     menu.dumpStatus = [] { return live::texDumpOn() ? live::texDumpStatus() : std::string(); };
     menu.cheatsStatus = cheatsSaveText;
     menu.viewerTab = live::viewerMenuTab;
+    menu.padState = [](uint32_t &buttons, int16_t axes[SDL_CONTROLLER_AXIS_MAX]) {
+        for (const live::PadState &p : g_pads.pads) {
+            buttons |= p.buttons;
+            for (int i = 0; i < SDL_CONTROLLER_AXIS_MAX; i++)
+                if (std::abs(int(p.axes[i])) > std::abs(int(axes[i]))) axes[i] = p.axes[i];
+        }
+    };
     live::menuSetup(menu);
     {
         live::ViewerEnv v;

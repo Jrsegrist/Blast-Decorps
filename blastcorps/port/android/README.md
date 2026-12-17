@@ -4,12 +4,13 @@ An APK of the port for Android 10+ (minSdk 29, targetSdk 36) on 64-bit ARM
 (arm64-v8a), first for the Retroid Pocket Duo (Qualcomm Q-7790, Adreno 722,
 Android 16). The game logic, platform layer and renderer are the Windows
 build's (bc.exe): the same game C, `src/platform`, `src/load`, `src/audio`
-and `src/live` with RT64, here with Vulkan only. Stage 1: it builds, and is
-meant to reach the title screen (device tests: Open, below).
+and `src/live` with RT64, here with Vulkan only. It is played on the Duo
+(what isn't covered: Open, below).
 Players: `docs/android.md`.
 
 ```
 make -C port -f android/android.mk apk       # BlastDecorps-<hash>-debug.apk -> APK_OUT
+make -C port -f android/android.mk apk RELEASE=0.2.0 RELEASE_KS=... RELEASE_KS_PASS=...  # the public APK
 make -C port -f android/android.mk checks    # + ptrcheck-a64 and libcheck.py (no device needed)
 make -C port -f android/android.mk game-objs # only the pinned game objects
 make -C port -f android/android.mk trace-a64 # the aarch64 game vs the Windows build (qemu, below)
@@ -20,10 +21,8 @@ Needs, in WSL (no root): the Android SDK at `ANDROID_HOME` (default
 `platforms;android-36` and a JDK 17 at `$ANDROID_HOME/jdk` (or `JAVA_HOME`);
 CMake, Ninja, Python 3, git, curl, g++ (for RT64's `file_to_c`). Every build
 product and the third-party sources go to `AB` (default `~/bcandroid`, outside
-the repository); the APK is copied to `APK_OUT` (default
-`C:\Users\jrseg\BlastCorpsBuild\android`). Not Gradle: javac, d8, aapt2,
-zipalign and apksigner from the SDK, a debug keystore made with keytool in
-`AB`. The build takes the decomp's facts from `port/inputs` (as the MSVC
+the repository); the APK is copied to `APK_OUT` (default `AB/out`). Not
+Gradle: javac, d8, aapt2, zipalign and apksigner from the SDK. The build takes the decomp's facts from `port/inputs` (as the MSVC
 build): no NON_MATCHING build, IDO or ROM is needed.
 
 Third-party code (fetched into `AB`, none in the repository or the APK
@@ -35,6 +34,18 @@ submodules (its `dxc-bin` too: `dxc-linux` compiles RT64's shaders to SPIR-V
 on the build machine; nothing of DXC is in the APK). zstd's dictionary
 builder is left out of the Android build (it needs `qsort_r`, which bionic has
 from API 36; RT64 only decompresses).
+
+## Test builds and releases
+
+Without `RELEASE` the APK is a test build: `BlastDecorps-<hash>-debug.apk`,
+signed with a debug key made with keytool in `AB`. `RELEASE=x.y.z` makes the
+public one, `BlastDecorps-x.y.z-android.apk`: the version is x.y.z, the
+version code x*10000 + y*100 + z, and the key is the release key
+(`RELEASE_KS`, a key store; `RELEASE_KS_PASS`, a file with its password). Both
+stay outside the repository. Android updates an installed app only from an APK
+signed with the same key: a lost release key means everybody has to uninstall
+(and lose their saves) to get the next version. A test build and a release
+can't replace each other for the same reason.
 
 ## What the APK holds
 
@@ -50,7 +61,7 @@ The libraries are extracted at install (`extractNativeLibs`) and stored
 uncompressed, 16 KB-aligned (`zipalign -P 16`); every PT_LOAD is 16 KB-aligned
 (`-z max-page-size=16384`), for devices with 16 KB pages.  They go in without
 debug information; the full `libbcgame.so` is copied next to the APK
-(`BlastDecorps-<hash>-libbcgame.so`): a crash report's `libbcgame.so+0x...`
+(`BlastDecorps-<hash or version>-libbcgame.so`): a crash report's `libbcgame.so+0x...`
 addresses (the library is always at 0x80800000) are named with it
 (`llvm-symbolizer --obj=... 0x80800000+offset`).
 

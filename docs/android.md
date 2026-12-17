@@ -1,14 +1,16 @@
-# Blast Corps on Android (test build)
+# Blast Corps on Android
 
-This is a test build of the Blast Corps port for Android. It has been played
-on a Retroid Pocket Duo; other recent Android handhelds with a 64-bit ARM
-chip and Vulkan may work too, and the log the game writes tells us what
-happened if they don't. The game files are not included: you need your own
-ROM.
+The Blast Corps port for Android. It has been played on one device, the
+Retroid Pocket Duo; other recent Android handhelds with a 64-bit ARM chip and
+Vulkan may work too, and the log the game writes helps to find out why if they
+don't. The game files are not included: you need your own ROM.
 
 ## What you need
 
-- The APK file: `BlastDecorps-<version>-debug.apk`.
+- An Android device with Android 10 or later, a 64-bit ARM chip, Vulkan and a
+  game controller (built in or connected). There are no on-screen controls.
+- The APK file, `BlastDecorps-<version>-android.apk`, from the
+  [Releases](https://github.com/Jrsegrist/Blast-Decorps/releases) page.
 - Your own ROM of **Blast Corps (USA) (Rev 1)**, also called v1.1, as a
   `.z64`, `.v64` or `.n64` file.
 - A way to get both files onto the device: a USB cable and a computer
@@ -24,8 +26,14 @@ On the device, Android asks once, when you open the APK file:
 2. Android says the app can't install apps from this source: tap
    **Settings**, turn on **Allow from this source**, go back.
 3. Tap **Install**. If Google Play Protect warns about an unknown app, tap
-   **More details** then **Install anyway** (the build is signed with a test
-   key, not a store key).
+   **More details** then **Install anyway** (it knows apps from the Play
+   Store, and this one isn't there).
+
+**Updating:** open the newer APK the same way, without uninstalling the old
+version: the ROM, saves and settings stay. Uninstalling deletes them. If
+Android says the app can't be installed over the one you have (a test build,
+or one you built yourself, has another signature), copy the `saves` folder
+off the device first (where it is: step 3), then uninstall.
 
 ## 2. Copy the APK and the ROM to the device
 
@@ -125,17 +133,19 @@ off: the settings menu, Video, "Level map on the second screen" (bc.ini:
 If the map doesn't appear, `bc.log` says why (lines with "second screen", and
 the list of displays).
 
-## 5. What to send back
+## 5. Reporting a problem
 
-After a test (whether it worked or not), copy these files from the game's
-folder (`Android/data/io.github.jrsegrist.blastdecorps/files`) to the
-computer and send them:
+Open an issue on the
+[project's page](https://github.com/Jrsegrist/Blast-Decorps/issues), say which
+device you have, and attach these files from the game's folder
+(`Android/data/io.github.jrsegrist.blastdecorps/files`; copy them with a
+computer). Never attach the ROM.
 
-- `bc.log` (always: it says which graphics chip and driver the device has,
-  and how far the game got),
+- `bc.log` (it says which graphics chip and driver the device has, and how far
+  the game got),
 - any `bc-crash-*.txt` file (only there if the game crashed).
 
 A photo of the screen helps if the picture looks wrong.
 
 `bc.log` is replaced each time the game starts, so copy it right after the
-test you want to report.
+problem.

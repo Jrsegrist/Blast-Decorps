@@ -3,6 +3,8 @@
 # See android/README.md.  Run from port/ (it reads the lists in Makefile):
 #
 #   make -C port -f android/android.mk apk        the APK (BlastDecorps-<hash>-debug.apk)
+#   make -C port -f android/android.mk apk RELEASE=0.2.0 RELEASE_KS=... RELEASE_KS_PASS=...
+#                                                 the public APK, signed with the release key
 #   make -C port -f android/android.mk game       libbcgame.so only
 #   make -C port -f android/android.mk checks     ptrcheck/layout for aarch64, the library checks
 #
@@ -30,7 +32,7 @@ AB ?= $(HOME)/bcandroid
 A := $(AB)/build
 PKG := io.github.jrsegrist.blastdecorps
 GIT_HASH := $(shell git rev-parse --short=7 HEAD 2>/dev/null || echo dev)
-APK_OUT ?= /mnt/c/Users/jrseg/BlastCorpsBuild/android
+APK_OUT ?= $(AB)/out
 
 # SDL2 (zlib licence): the source release, SHA-256 checked
 SDL2_VER := 2.32.10
@@ -268,11 +270,35 @@ game: native
 
 # ---- the APK (no Gradle: javac, d8, aapt2, zipalign, apksigner) ----------------------------------
 APKD := $(A)/apk
-KEYSTORE ?= $(AB)/debug.keystore
+# A test build: a debug key made here, the commit as the version.  RELEASE=x.y.z: the public APK, signed with
+# the key store RELEASE_KS (RELEASE_KS_PASS: a file with its password on one line; both stay outside the
+# repository).  Android only updates an installed app with an APK signed by the same key, so every release
+# needs that one key, and a version code (x*10000 + y*100 + z) no lower than the last one's.
+DEBUG_KS := $(AB)/debug.keystore
+ifdef RELEASE
+ifeq ($(and $(wildcard $(RELEASE_KS)),$(wildcard $(RELEASE_KS_PASS))),)
+$(error RELEASE needs RELEASE_KS (the release key store) and RELEASE_KS_PASS (a file with its password))
+endif
+KEYSTORE := $(RELEASE_KS)
+KS_PASS := file:$(RELEASE_KS_PASS)
+VERSION_NAME := $(RELEASE)
+VERSION_CODE := $(shell echo $(RELEASE) | awk -F. 'NF == 3 { print $$1 * 10000 + $$2 * 100 + $$3 }')
+ifeq ($(VERSION_CODE),)
+$(error RELEASE is x.y.z, not $(RELEASE))
+endif
+APK_BASE := BlastDecorps-$(RELEASE)-android
+APK_NAME := $(APK_BASE).apk
+else
+KEYSTORE := $(DEBUG_KS)
+KS_PASS := pass:android
+VERSION_NAME := $(GIT_HASH)
+VERSION_CODE := 1
+APK_BASE := BlastDecorps-$(GIT_HASH)
+APK_NAME := $(APK_BASE)-debug.apk
+endif
 SDL2_JAVA := $(SDL2_SRC)/android-project/app/src/main/java
 JAVA_SRCS := $(shell find $(SDL2_JAVA) android/app/java -name '*.java' 2>/dev/null)
-APK_NAME := BlastDecorps-$(GIT_HASH)-debug.apk
-$(KEYSTORE):
+$(DEBUG_KS):
 	$(JAVA_HOME)/bin/keytool -genkeypair -keystore $@ -storepass android -alias androiddebugkey -keypass android \
 		-keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
 $(APKD)/classes.dex: $(JAVA_SRCS) $(SDL2_SRC)/.ok
@@ -286,9 +312,9 @@ apk: native $(APKD)/classes.dex $(KEYSTORE) android/app/AndroidManifest.xml andr
 		android/tools/licences.py
 	@mkdir -p $(APKD)
 	$(BT)/aapt2 link -o $(APKD)/base.apk --manifest android/app/AndroidManifest.xml -I $(ANDROID_JAR) \
-		--min-sdk-version $(API) --target-sdk-version 36 --version-code 1 --version-name $(GIT_HASH)
+		--min-sdk-version $(API) --target-sdk-version 36 --version-code $(VERSION_CODE) --version-name $(VERSION_NAME)
 	@# (without debug information in the APK; the full library stays in the build tree and goes next to the
-	@# APK as BlastDecorps-<hash>-libbcgame.so, for naming the addresses of a crash report)
+	@# APK as $(APK_BASE)-libbcgame.so, for naming the addresses of a crash report)
 	@mkdir -p $(APKD)/lib
 	$(STRIP) --strip-debug -o $(APKD)/lib/libbcgame.so $(NATIVE)/libbcgame.so
 	$(STRIP) --strip-debug -o $(APKD)/lib/libmain.so $(NATIVE)/libmain.so
@@ -301,12 +327,12 @@ apk: native $(APKD)/classes.dex $(KEYSTORE) android/app/AndroidManifest.xml andr
 		lib/arm64-v8a=$(APKD)/lib/libbcgame.so lib/arm64-v8a=$(APKD)/lib/libmain.so lib/arm64-v8a=$(APKD)/lib/libSDL2.so \
 		assets=$(APKD)/assets/LICENSE.txt assets=$(APKD)/assets/THIRD_PARTY_LICENSES.txt
 	$(BT)/zipalign -f -P 16 4 $(APKD)/unaligned.apk $(APKD)/aligned.apk
-	PATH=$(JAVA_HOME)/bin:$$PATH $(BT)/apksigner sign --ks $(KEYSTORE) --ks-pass pass:android --key-pass pass:android \
+	PATH=$(JAVA_HOME)/bin:$$PATH $(BT)/apksigner sign --ks $(KEYSTORE) --ks-pass $(KS_PASS) \
 		--out $(APKD)/$(APK_NAME) $(APKD)/aligned.apk
 	PATH=$(JAVA_HOME)/bin:$$PATH $(BT)/apksigner verify $(APKD)/$(APK_NAME)
 	@mkdir -p $(APK_OUT)
 	cp $(APKD)/$(APK_NAME) $(APK_OUT)/
-	cp $(NATIVE)/libbcgame.so $(APK_OUT)/BlastDecorps-$(GIT_HASH)-libbcgame.so
+	cp $(NATIVE)/libbcgame.so $(APK_OUT)/$(APK_BASE)-libbcgame.so
 	@echo "APK: $(APK_OUT)/$(APK_NAME)"
 
 # ---- checks without the device --------------------------------------------------------------------

@@ -7,6 +7,7 @@ Blast Decorps: a matching decompilation of Blast Corps (Rare, 1997) for the Nint
 - **The decompilation is complete for `(USA) (Rev 1)`.** The source rebuilds that ROM byte for byte, and `(USA)` (v1.0) from the same source. Every compiler-built function is matched C. Rare's hand-written assembly stays assembly in the matching build, with equivalent `NON_MATCHING` C for the port.
 - **Every function is named**, along with nearly all the data and the shared structs' fields. Documentation of the game's systems (levels, physics, collision, scoring, saves) is in [`docs/`](docs).
 - **The Windows port** ([`blastcorps/port`](blastcorps/port)) runs the decompiled game natively, with RT64 for graphics. It plays the original game frame for frame, and adds optional widescreen, high frame rates, an orbit camera, texture packs and a level editor. **Download a ready-to-run build from [Releases](https://github.com/Jrsegrist/Blast-Decorps/releases)**; you need your own `Blast Corps (USA) (Rev 1)` ROM.
+- **The Android version** ([`docs/android.md`](docs/android.md)) is the same port as an APK for 64-bit ARM devices with Vulkan and a game controller (Android 10 or later), with a live level map on a second screen if there is one. It is made for and played on the Retroid Pocket Duo. The APK is on the same [Releases](https://github.com/Jrsegrist/Blast-Decorps/releases) page.
 - `Blastdozer (Japan)` and `Blast Corps (Europe) (En,De)` aren't supported yet.
 
 The repository holds no game data: everything is split from your own ROM. The versions, by their no-intro names:

@@ -89,6 +89,7 @@ struct Config {
                                        the draw calls itself) */
     int fpsCounter = 0;             /* frame-rate counter: 0 off, 1 on, 2 detailed (frame times, graph) */
     int fpsCorner = 0;              /* its corner: 0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right */
+    bool secondScreen = true;       /* second_screen (Android, a device with two): map, or off */
     std::string texturePack;        /* RT64 texture pack folder or .rtz (relative to the exe's folder) */
     bool texturePackOn = false;
     bool texturePackReload = false; /* reload the pack when its rt64.json (or .rtz) changes */

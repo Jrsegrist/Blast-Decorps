@@ -117,6 +117,8 @@
  *                       played one after another before the picture: pad=BUTTON (a, b, dpdown,
  *                       rightshoulder ...), hold=BUTTON (after them), tap=X,Y and drag=X,Y0,Y1 (a finger, window points).
  *                       The environment variable BC_MENU_TOUCH=1: the menu as on Android
+ *     --map-test F,..   (testing) what the second screen's map gets (live_map.h), at those frames, into
+ *                       --shot-dir; "levels": every level's picture as a PNG
  *     --viewer [LEVEL]  the level and model viewer (live_viewer.h), on LEVEL (default 0)
  *     --viewer-test S   (testing) a script of viewer actions, "OP;OP;..." (viewer_script.cpp runTestOp)
  *     --viewer-open F   (testing) open the viewer over the game at frame F
@@ -193,6 +195,7 @@
 #include "live_menu.h"
 #include "live_orbit.h"
 #include "orbit_math.h"
+#include "live_map.h"
 #include "live_wide.h"
 #include "live_setup.h"
 #include "live_texdump.h"
@@ -1248,6 +1251,7 @@ void liveVi(const HostViRegs *r, unsigned viCount, unsigned long long when, unsi
     pumpEvents();
     g_tailRun.eventsMs = (secondsSince(g_tStart) - eventsStart) * 1e3;
     live::orbitVi(g_pads, g_focused ? SDL_GetKeyboardState(nullptr) : nullptr);
+    live::mapVi(frames);
     if (live::menuIsOpen()) runMenu(0);
     {
         /* the level viewer: it runs here while it holds the game (live_viewer.h) */
@@ -1554,7 +1558,9 @@ void settingChanged(const live::Setting &s) {
         applyTextureDump();
         return;
     }
-    if (s.section == "video" && (s.key == "fps_counter" || s.key == "fps_counter_corner")) {
+    if (s.section == "video" && s.key == "second_screen") {
+        live::mapEnable(g_cfg.secondScreen);
+    } else if (s.section == "video" && (s.key == "fps_counter" || s.key == "fps_counter_corner")) {
         counterApply();
     } else if (s.section == "video" && s.key == "interpolation") {
         interpApply();
@@ -1955,6 +1961,7 @@ void prestart(HostOpts *o) {
         if (strcmp(g_opt.shotDir, ".") != 0) v.shotDir = g_opt.shotDir;
         live::viewerSetup(v);
     }
+    live::mapEnable(g_cfg.secondScreen);
     live::interpTagsSetup(g_app);
     live::interpTagsSetLog(g_interp.log);
     live::interpTagsEnable(g_cfg.framerate != 0 && g_cfg.interpolation == 1);

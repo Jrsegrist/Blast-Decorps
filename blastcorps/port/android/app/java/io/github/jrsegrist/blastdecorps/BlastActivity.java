@@ -14,7 +14,10 @@
  *
  * Back (the button or the gesture) opens and closes the game's settings menu, which has a button to quit,
  * instead of leaving the game: the game gets it as the key SDL calls AC Back.  Android 16 hands Back to apps
- * made for it only as a callback; before that it is a key, which SDL passes on itself. */
+ * made for it only as a callback; before that it is a key, which SDL passes on itself.
+ *
+ * A second screen (SecondScreen) shows a live map of the level; the map* methods are the game's
+ * (live_android.cpp registers them when the game's library starts). */
 package io.github.jrsegrist.blastdecorps;
 
 import android.content.Context;
@@ -45,6 +48,14 @@ public class BlastActivity extends SDLActivity implements DisplayManager.Display
     private DisplayManager displays;
     private int width, height;      /* the surface's size; 0: no surface */
     private float told;             /* the rate SDL was last told */
+    private SecondScreen second;
+
+    static native boolean mapWanted();          /* the setting: on */
+    static native void mapWatch(boolean on);    /* something shows the map */
+    static native int[] mapState(int serial);   /* null: nothing new since */
+    static native int[] mapShapes();
+    static native int[] mapImage();
+    static native String mapName(int level);
 
     @Override
     protected String[] getLibraries() {
@@ -71,6 +82,7 @@ public class BlastActivity extends SDLActivity implements DisplayManager.Display
         displays = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
         Handler main = new Handler(Looper.getMainLooper());
         displays.registerDisplayListener(this, main);
+        second = new SecondScreen(this, displays);
         /* what came of it, into bc.log (the loader sends the standard error there once it runs) */
         main.postDelayed(new Runnable() {
             public void run() {
@@ -80,7 +92,20 @@ public class BlastActivity extends SDLActivity implements DisplayManager.Display
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        if (second != null) second.start();
+    }
+
+    @Override
+    protected void onStop() {
+        if (second != null) second.stop();
+        super.onStop();
+    }
+
+    @Override
     protected void onDestroy() {
+        if (second != null) second.stop();
         if (displays != null) displays.unregisterDisplayListener(this);
         super.onDestroy();
     }
@@ -150,6 +175,16 @@ public class BlastActivity extends SDLActivity implements DisplayManager.Display
         onNativeResize();
     }
 
+    /* a line into bc.log (the standard error, once the game runs), else the system's log */
+    static void log(String text) {
+        byte[] line = (text + "\n").getBytes(StandardCharsets.UTF_8);
+        try {
+            Os.write(FileDescriptor.err, line, 0, line.length);
+        } catch (Exception e) {
+            Log.i(TAG, text);
+        }
+    }
+
     private void logDisplay() {
         StringBuilder b = new StringBuilder("android: display: ");
         Display.Mode now = display().getMode();
@@ -159,12 +194,13 @@ public class BlastActivity extends SDLActivity implements DisplayManager.Display
         for (Display.Mode m : display().getSupportedModes())
             b.append(String.format(Locale.ROOT, " %d: %dx%d@%.2f", m.getModeId(), m.getPhysicalWidth(),
                 m.getPhysicalHeight(), m.getRefreshRate()));
-        b.append("; displays connected: ").append(displays.getDisplays().length).append('\n');
-        byte[] line = b.toString().getBytes(StandardCharsets.UTF_8);
-        try {
-            Os.write(FileDescriptor.err, line, 0, line.length);
-        } catch (Exception e) {
-            Log.i(TAG, b.toString());
+        for (Display d : displays.getDisplays()) {
+            DisplayMetrics r = new DisplayMetrics();
+            d.getRealMetrics(r);
+            b.append(String.format(Locale.ROOT, "; display %d \"%s\" %dx%d at %.0f Hz, flags 0x%X%s", d.getDisplayId(),
+                d.getName(), r.widthPixels, r.heightPixels, d.getRefreshRate(), d.getFlags(),
+                d.getDisplayId() == display().getDisplayId() ? " (the game's)" : ""));
         }
+        log(b.toString());
     }
 }

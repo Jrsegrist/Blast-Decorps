@@ -22,6 +22,7 @@
 
 #include "plume_vulkan.h"
 
+#include "live_map.h"
 #include "live_rt64.h"
 #include "live_setup.h"
 
@@ -155,6 +156,53 @@ std::string findRom(const std::string &dir, std::string &why) {
     return std::string();
 }
 
+/* ---- the second screen's map: BlastActivity's native methods (live_map.h; SecondScreen.java calls them on
+ * Java's main thread).  Registered by hand: Java knows libmain.so, not this library. */
+jintArray toJava(JNIEnv *env, const std::vector<int32_t> &v) {
+    jintArray a = v.empty() ? nullptr : env->NewIntArray(jsize(v.size()));
+    if (a != nullptr) env->SetIntArrayRegion(a, 0, jsize(v.size()), v.data());
+    return a;
+}
+jboolean jniMapWanted(JNIEnv *, jclass) {
+    return live::mapEnabled();
+}
+void jniMapWatch(JNIEnv *, jclass, jboolean on) {
+    live::mapWatch(on);
+}
+jintArray jniMapState(JNIEnv *env, jclass, jint serial) {
+    std::vector<int32_t> v;
+    return live::mapState(serial, v) ? toJava(env, v) : nullptr;
+}
+jintArray jniMapShapes(JNIEnv *env, jclass) {
+    return toJava(env, live::mapShapes());
+}
+jintArray jniMapImage(JNIEnv *env, jclass) {
+    return toJava(env, live::mapImage());
+}
+jstring jniMapName(JNIEnv *env, jclass, jint level) {
+    return env->NewStringUTF(live::mapLevelName(level).c_str());
+}
+
+void registerMap() {
+    JNIEnv *env = static_cast<JNIEnv *>(SDL_AndroidGetJNIEnv());
+    jobject act = env != nullptr ? static_cast<jobject>(SDL_AndroidGetActivity()) : nullptr;
+    if (bcexe::androidJniCheck("second screen: SDLActivity.getContext") || act == nullptr) return;
+    static const JNINativeMethod m[] = {
+        {const_cast<char *>("mapWanted"), const_cast<char *>("()Z"), reinterpret_cast<void *>(jniMapWanted)},
+        {const_cast<char *>("mapWatch"), const_cast<char *>("(Z)V"), reinterpret_cast<void *>(jniMapWatch)},
+        {const_cast<char *>("mapState"), const_cast<char *>("(I)[I"), reinterpret_cast<void *>(jniMapState)},
+        {const_cast<char *>("mapShapes"), const_cast<char *>("()[I"), reinterpret_cast<void *>(jniMapShapes)},
+        {const_cast<char *>("mapImage"), const_cast<char *>("()[I"), reinterpret_cast<void *>(jniMapImage)},
+        {const_cast<char *>("mapName"), const_cast<char *>("(I)Ljava/lang/String;"), reinterpret_cast<void *>(jniMapName)},
+    };
+    jclass c = env->GetObjectClass(act);
+    const bool ok = env->RegisterNatives(c, m, sizeof m / sizeof m[0]) == JNI_OK;
+    if (bcexe::androidJniCheck("second screen: RegisterNatives") || !ok)
+        host_log("android: the second screen's map can't reach the game\n");
+    env->DeleteLocalRef(c);
+    env->DeleteLocalRef(act);
+}
+
 struct Boot {
     std::vector<std::string> args;
     std::string dir;
@@ -197,6 +245,7 @@ extern "C" __attribute__((visibility("default"))) int bc_android_main(const char
         messageBox(msg.c_str(), 1);
         return 1;
     }
+    registerMap();
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
     static Boot boot;
     boot.dir = dir;

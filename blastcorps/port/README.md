@@ -577,7 +577,7 @@ it without a fault.  The x64-asan preset is the tool for this now.
   cheats_save, settings_version; `[video]` api, scale, fullscreen, vsync,
   present_pacing and the enhancements below (resolution, msaa, filtering,
   aspect, hud_position, framerate, interpolation, fps_counter,
-  fps_counter_corner, texture_pack, texture_pack_enabled,
+  fps_counter_corner, second_screen, texture_pack, texture_pack_enabled,
   texture_pack_reload, texture_dump, texture_dump_enabled); `[audio]`
   volume, mute; `[camera]` the orbit camera's (below); `[mods]` folder,
   enabled; `[keyboard]`/`[controller]` one line per N64 button and per
@@ -1285,6 +1285,10 @@ it without a fault.  The x64-asan preset is the tool for this now.
     combination (default none). Drawn with the menu's ImGui overlay (a frame
     built once a retrace, drawn at every present); off, none of it runs, and
     it only reads clocks.
+  - `second_screen`: `map` (default) or `off`: on an Android device with two
+    screens, a live map of the level on the other one (live_map.cpp,
+    android/README.md). On a PC nothing shows it and none of it runs but
+    reading the level names; `--map-test` (testing) writes what it would get.
   - `present_pacing` (`--present-pacing`; menu "Frame pacing"): `timer`
     (default, "Low latency"), `vsync` ("Smooth under load"), `vrr` ("G-Sync /
     FreeSync") or `auto`; see "Present pacing" and "Present scheduling" under

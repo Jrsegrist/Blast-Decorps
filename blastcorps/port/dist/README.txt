@@ -83,6 +83,7 @@ game is closed. It holds:
                smoother motion from in-between pictures), interpolation (tagged,
                the default, or auto), fps_counter (off, on, detailed) and
                fps_counter_corner (top-left, top-right, bottom-left, bottom-right),
+               second_screen (map or off: Android devices with two screens only),
                texture_pack (an RT64 texture pack folder or .rtz),
                texture_pack_enabled (0/1) and texture_pack_reload (0/1: reload it
                when it changes), texture_dump (a folder) and texture_dump_enabled

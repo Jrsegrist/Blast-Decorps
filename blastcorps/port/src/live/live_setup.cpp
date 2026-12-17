@@ -119,6 +119,9 @@ static const char kDefaultIni[] =
     "fps_counter = off\r\n"
     "; Its corner: top-left (default), top-right, bottom-left or bottom-right.\r\n"
     "fps_counter_corner = top-left\r\n"
+    "; A handheld with a second screen (Android): map (the default: a live map of the level there)\r\n"
+    "; or off. Nothing on a PC.\r\n"
+    "second_screen = map\r\n"
     "; A texture pack in RT64's format (a folder with an rt64.json, or an .rtz file; relative\r\n"
     "; paths are relative to this folder) and whether it is used: 1 = yes, 0 = no (default).\r\n"
     "texture_pack =\r\n"
@@ -488,6 +491,11 @@ static void parseText(Config &c, const std::string &text, const std::string &nam
                 else if (l == "vsync" || l == "smooth") c.vsyncPacing = true, c.pacingOther = 0;
                 else if (l == "vrr" || l == "gsync" || l == "g-sync" || l == "freesync") c.vsyncPacing = false, c.pacingOther = 2;
                 else if (l == "auto") c.vsyncPacing = false, c.pacingOther = 3;
+                else ok = false;
+            } else if (key == "second_screen") {
+                std::string l = lower(v);
+                if (l == "map") c.secondScreen = true;
+                else if (l == "off" || l == "none") c.secondScreen = false;
                 else ok = false;
             } else if (key == "resolution") {
                 std::string l = lower(v);
@@ -954,6 +962,7 @@ std::string configValue(const Config &c, const Setting &s) {
         if (k == "interpolation") return c.interpolation ? "tagged" : "auto";
         if (k == "fps_counter") return fpsCounterName(c.fpsCounter);
         if (k == "fps_counter_corner") return cornerName(c.fpsCorner);
+        if (k == "second_screen") return c.secondScreen ? "map" : "off";
         if (k == "texture_pack") return c.texturePack;
         if (k == "texture_pack_enabled") return c.texturePackOn ? "1" : "0";
         if (k == "texture_pack_reload") return c.texturePackReload ? "1" : "0";

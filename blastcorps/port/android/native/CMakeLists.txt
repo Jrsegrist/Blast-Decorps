@@ -43,7 +43,8 @@ add_library(bc_live OBJECT ${L}/live_rt64.cpp ${L}/live_frametimes.cpp ${L}/live
     ${L}/live_setup.cpp ${L}/live_menu.cpp ${L}/live_input.cpp ${L}/live_interp.cpp ${L}/live_orbit.cpp
     ${L}/orbit_math.cpp ${L}/live_wide.cpp ${L}/live_texdump.cpp ${L}/tmem_decode.cpp ${L}/live_throttle.cpp
     ${L}/live_viewer.cpp ${L}/viewer_edit.cpp ${L}/viewer_terrain.cpp ${L}/viewer_panels.cpp ${L}/viewer_input.cpp
-    ${L}/viewer_script.cpp ${L}/viewer_records.cpp ${L}/level_edit.cpp ${L}/terrain.cpp ${L}/live_android.cpp)
+    ${L}/viewer_script.cpp ${L}/viewer_records.cpp ${L}/level_edit.cpp ${L}/terrain.cpp ${L}/live_map.cpp
+    ${L}/live_android.cpp)
 add_dependencies(bc_live rt64)
 target_compile_features(bc_live PRIVATE cxx_std_17)
 target_compile_definitions(bc_live PRIVATE RT64_NATIVE_HOST_LAYOUT SDL_MAIN_HANDLED HLSL_CPU FFX_GCC

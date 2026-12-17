@@ -232,3 +232,14 @@ or closes the menu. To see it on a PC: bc.exe with the environment variable
   `fptoui` to 64 bits is left as it is.
 - No touch controls (the target has built-in controls); the second screen of
   dual-screen devices is unused.
+
+## The second screen
+
+`SecondScreen.java` puts a window (`Presentation`, never focusable: the
+controller's keys must stay with the game) on the display the game isn't on and
+polls `BlastActivity`'s `map*` natives, which `live_android.cpp` registers.
+`src/live/live_map.cpp` makes what they return: a picture of the level's drawn
+triangles from above, the objects' outlines, and a snapshot of the game's
+memory at every second retrace (read only; nothing runs while no second screen
+shows it). `MapDraw.java` draws it with `android.graphics` alone.
+Testing without a device: `bc.exe --map-test F,F,..|levels --shot-dir DIR`.

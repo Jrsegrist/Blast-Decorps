@@ -102,6 +102,29 @@ game had saved by then is kept.
 **To quit**, use "Quit the game" in the settings menu, or close it from the
 recent-apps list.
 
+### The second screen: a live map
+
+On a device with two screens (the Retroid Pocket Duo), the other screen shows
+the level from above while you play:
+
+- you (the yellow arrow) and the vehicles you can take (blue, with names);
+- the missile carrier (red) and its route, what stands in its way (orange),
+  a ring on what it reaches next, and how long until it gets there;
+- the other buildings (blue; darker as they take damage), RDUs (purple, green
+  once lit), TNT (red squares), ammo crates (green squares), communication
+  points (light blue squares) and the exit (green);
+- at the top, the level's counts, and the time left where there is a limit.
+
+Drag to look around, pinch to zoom. The buttons: **Find me** follows you
+again, **Whole level** shows all of it, **Turn with view** keeps the direction
+you look in at the top, **Unfound RDUs** shows or hides the ones you haven't
+lit. The game's controls keep working while you touch the map. To switch it
+off: the settings menu, Video, "Level map on the second screen" (bc.ini:
+`second_screen`).
+
+If the map doesn't appear, `bc.log` says why (lines with "second screen", and
+the list of displays).
+
 ## 5. What to send back
 
 After a test (whether it worked or not), copy these files from the game's

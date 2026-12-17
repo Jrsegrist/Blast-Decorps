@@ -256,6 +256,16 @@ void videoTab(Config &c) {
                             : p == 3 ? "Picked from the display (the log names it)."
                                      : "Lowest delay; even unless the PC is busy.");
     }
+#ifdef __ANDROID__
+    b = c.secondScreen;
+    if (ImGui::Checkbox("Level map on the second screen", &b)) {
+        c.secondScreen = b;
+        markChanged("video", "second_screen");
+    }
+    help("On a device with two screens, the other one shows a live map of the level: you, the missile carrier and "
+         "what stands in its way, buildings, vehicles and RDUs. Drag and pinch it; its buttons follow you again, turn "
+         "it with the view, and show or hide the RDUs you haven't found.");
+#endif
     ImGui::SeparatorText("Picture (optional enhancements)");
     {
         /* internal resolution: 0 window, 1 the N64's, 2..8 */

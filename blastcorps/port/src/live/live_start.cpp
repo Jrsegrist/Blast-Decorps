@@ -1,6 +1,7 @@
 /* bc.exe's start (live_rt64.h): the command line (extraArg: the options live_rt64.cpp's header comment
  * lists; host_main takes bc_headless's), bc.ini and --set, the log (bc.log), the ROM (argument, bc.ini or a
  * file dialog, then the check), the crash handlers, and main. */
+#include "live_map.h"
 #include "live_os.h"
 #ifdef _WIN32
 #include <shellapi.h>
@@ -161,7 +162,14 @@ int extraArg(int argc, char **argv, int *i, HostOpts *o) {
     else if (!strcmp(a, "--no-pace")) g_opt.pace = false;
     else if (!strcmp(a, "--pace-from")) g_opt.paceFrom = num(next());
     else if (!strcmp(a, "--scale")) g_opt.scale = std::max(1u, num(next()));
-    else if (!strcmp(a, "--shot-dir")) g_opt.shotDir = next();
+    else if (!strcmp(a, "--map-test")) {
+        const char *s = next();
+        if (!live::mapSetTest(s)) host_fatal("--map-test %s: frames (F,F,...) or levels", s);
+    }
+    else if (!strcmp(a, "--shot-dir")) {
+        g_opt.shotDir = next();
+        live::mapSetTestDir(g_opt.shotDir);
+    }
     else if (!strcmp(a, "--shot-every")) g_opt.shotEvery = num(next());
     else if (!strcmp(a, "--no-gfx-fix")) g_opt.gfxFix = false;
     else if (!strcmp(a, "--mute")) g_opt.mute = true;

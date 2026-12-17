@@ -465,7 +465,8 @@ if(BC_GAME)
         ${BC_PORT}/src/live/live_viewer.cpp ${BC_PORT}/src/live/viewer_edit.cpp
         ${BC_PORT}/src/live/viewer_terrain.cpp ${BC_PORT}/src/live/viewer_panels.cpp
         ${BC_PORT}/src/live/viewer_input.cpp ${BC_PORT}/src/live/viewer_script.cpp
-        ${BC_PORT}/src/live/viewer_records.cpp ${BC_PORT}/src/live/level_edit.cpp ${BC_PORT}/src/live/terrain.cpp)
+        ${BC_PORT}/src/live/viewer_records.cpp ${BC_PORT}/src/live/level_edit.cpp ${BC_PORT}/src/live/terrain.cpp
+        ${BC_PORT}/src/live/live_map.cpp)
     add_dependencies(bc_live bc_version rt64)
     target_compile_features(bc_live PRIVATE cxx_std_17)
     target_compile_definitions(bc_live PRIVATE RT64_NATIVE_HOST_LAYOUT SDL_MAIN_HANDLED HLSL_CPU FFX_GCC
